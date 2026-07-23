@@ -147,6 +147,10 @@ class MainWindow(QMainWindow):
         self.exit_action = self._action("退出", self.close)
         self.analyse_action = self._action("自动拆分", self.run_analysis, "F5")
         self.sam_action = self._action("应用 SAM 提示", self.apply_sam_prompts, "Ctrl+Enter")
+        self.clear_prompts_action = self._action(
+            "清空提示", lambda: self.clear_sam_prompts(), "Esc"
+        )
+        self.clear_prompts_action.setToolTip("清空全部正点、负点和框选提示")
         self.refine_action = self._action("扩缩/羽化掩码…", self.refine_selected_mask)
         self.split_action = self._action("按连通区域拆分", self.split_selected)
         self.merge_action = self._action("合并选中图层", self.merge_selected)
@@ -184,6 +188,7 @@ class MainWindow(QMainWindow):
             [
                 self.analyse_action,
                 self.sam_action,
+                self.clear_prompts_action,
                 self.refine_action,
                 self.split_action,
                 self.merge_action,
@@ -223,9 +228,12 @@ class MainWindow(QMainWindow):
             action.setData(tool)
             if tool == "pan":
                 action.setChecked(True)
+            if tool in {"positive", "negative"}:
+                action.setToolTip("左键添加提示点；右键点击点附近删除；Esc 清空全部提示")
             action.triggered.connect(lambda checked=False, value=tool: self.canvas.set_tool(value))
             group.addAction(action)
             toolbar.addAction(action)
+        toolbar.addAction(self.clear_prompts_action)
         toolbar.addSeparator()
         toolbar.addWidget(QLabel("画笔 "))
         brush = QSpinBox()
@@ -384,6 +392,7 @@ class MainWindow(QMainWindow):
         self.canvas.brushStroke.connect(self._brush_stroke)
         self.canvas.lassoSelected.connect(self._lasso_selected)
         self.canvas.elementClicked.connect(self._element_overlay_clicked)
+        self.canvas.promptRemoved.connect(self._prompt_removed)
         self.canvas.cursorPosition.connect(lambda x, y: self.coordinate_label.setText(f"x {x}  y {y}"))
 
     # ---------- project lifecycle ----------
@@ -404,11 +413,19 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "无法新建工程", str(error))
 
     def open_project(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "选择 .uisep 工程目录")
+        initial = self.settings.last_project_directory
+        if initial and not Path(initial).is_dir():
+            initial = ""
+        folder = QFileDialog.getExistingDirectory(self, "选择 .uisep 工程目录", initial)
         if not folder:
             return
         try:
             self.set_project(ProjectStore.load(Path(folder)))
+            self.settings.last_project_directory = str(Path(folder).resolve().parent)
+            try:
+                self.settings_store.save(self.settings)
+            except OSError as error:
+                self.status_label.setText(f"工程已打开，但无法记住文件夹：{error}")
         except Exception as error:
             QMessageBox.critical(self, "无法打开工程", str(error))
 
@@ -420,6 +437,7 @@ class MainWindow(QMainWindow):
         self.undo_stack.clear()
         self._positive_points.clear()
         self._negative_points.clear()
+        self._sam_bounds = None
         self.canvas.clear_prompts()
         self.setWindowTitle(f"{store.manifest.name} — UI Separator")
         self.refresh_all(fit=True)
@@ -585,10 +603,7 @@ class MainWindow(QMainWindow):
             self.undo_stack.push(
                 MaskEditCommand(store, layer.id, before, mask, self.refresh_all, "SAM 修正掩码")
             )
-            self._positive_points.clear()
-            self._negative_points.clear()
-            self._sam_bounds = None
-            self.canvas.clear_prompts()
+            self.clear_sam_prompts(announce=False)
 
         self._start_task("SAM 修正", operation, finished)
 
@@ -613,9 +628,31 @@ class MainWindow(QMainWindow):
 
     def _point_added(self, x: int, y: int, positive: bool) -> None:
         (self._positive_points if positive else self._negative_points).append((x, y))
-        self.status_label.setText(
-            f"SAM 提示：{len(self._positive_points)} 个正点，{len(self._negative_points)} 个负点；按 Ctrl+Enter 应用"
+        self._update_sam_prompt_status()
+
+    def _prompt_removed(self, x: int, y: int, positive: bool) -> None:
+        points = self._positive_points if positive else self._negative_points
+        try:
+            points.remove((x, y))
+        except ValueError:
+            return
+        kind = "正点" if positive else "负点"
+        self._update_sam_prompt_status(f"已删除一个{kind}")
+
+    def _update_sam_prompt_status(self, prefix: str = "") -> None:
+        message = (
+            f"SAM 提示：{len(self._positive_points)} 个正点，{len(self._negative_points)} 个负点；"
+            "按 Ctrl+Enter 应用，Esc 清空"
         )
+        self.status_label.setText(f"{prefix}；{message}" if prefix else message)
+
+    def clear_sam_prompts(self, *, announce: bool = True) -> None:
+        self._positive_points.clear()
+        self._negative_points.clear()
+        self._sam_bounds = None
+        self.canvas.clear_prompts()
+        if announce:
+            self.status_label.setText("已清空全部 SAM 提示")
 
     def _brush_stroke(self, points: object, erase: bool, size: int) -> None:
         layer = self.selected_layer()
@@ -759,7 +796,8 @@ class MainWindow(QMainWindow):
         if not self.store:
             return []
         ids = [item.data(0, Qt.ItemDataRole.UserRole) for item in self.layer_tree.selectedItems()]
-        return [self.store.manifest.layer(layer_id) for layer_id in ids if layer_id]
+        layers_by_id = {layer.id: layer for layer in self.store.manifest.layers}
+        return [layers_by_id[layer_id] for layer_id in ids if layer_id in layers_by_id]
 
     def selected_layer(self) -> LayerNode | None:
         layers = self.selected_layers()
@@ -1426,6 +1464,7 @@ class MainWindow(QMainWindow):
         self.canvas.setEnabled(not busy)
         self.analyse_action.setEnabled(not busy and self.store is not None)
         self.element_overlay_action.setEnabled(not busy and self.store is not None)
+        self.clear_prompts_action.setEnabled(not busy and self.store is not None)
         self.status_label.setText(label)
 
     def _update_enabled_state(self) -> None:
@@ -1436,6 +1475,7 @@ class MainWindow(QMainWindow):
             self.export_action,
             self.analyse_action,
             self.sam_action,
+            self.clear_prompts_action,
             self.refine_action,
             self.split_action,
             self.merge_action,

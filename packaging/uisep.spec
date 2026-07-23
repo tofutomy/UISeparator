@@ -81,3 +81,9 @@ runtime_source = repo / "runtime" / "llama" / "win-x64-cuda12"
 runtime_target = Path(DISTPATH) / "UISeparator" / "_internal" / "runtime" / "llama" / "win-x64-cuda12"
 runtime_target.mkdir(parents=True, exist_ok=True)
 shutil.copytree(runtime_source, runtime_target, dirs_exist_ok=True)
+
+# Keep the user manual beside the executable so portable users can open it
+# without browsing PyInstaller's internal dependency directory.
+manual_source = repo / "docs" / "USER_GUIDE.md"
+manual_target = Path(DISTPATH) / "UISeparator" / "使用说明.md"
+shutil.copy2(manual_source, manual_target)

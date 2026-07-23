@@ -4,6 +4,10 @@ UI Separator 是一个面向游戏美术的 Windows 桌面工具。它把扁平 
 `.uisep` 工程，并提供图层、透明掩码、OCR 文本、SAM 3.1 精修、Qwen 分层/补全、PSD 及
 游戏布局 JSON 导出。
 
+## 使用说明
+
+- [完整中文使用说明书](docs/USER_GUIDE.md)
+
 ## 当前能力
 
 - 新建、打开和自动保存 `.uisep` 工程。
@@ -44,4 +48,3 @@ python -m PyInstaller packaging/uisep.spec --noconfirm
 - llama-server 使用每次运行随机生成的 API key。
 - 原始图像保持只读；生成结果和掩码采用新版本保存。
 - 远程 ComfyUI 只有在用户显式选择后才会收到素材。
-

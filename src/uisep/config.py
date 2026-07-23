@@ -31,6 +31,7 @@ class AppSettings(BaseModel):
     analysis_timeout_seconds: int = Field(default=600, ge=30, le=3600)
     autosave_seconds: int = Field(default=20, ge=5, le=600)
     max_auto_components: int = Field(default=64, ge=4, le=256)
+    last_project_directory: str = ""
 
 
 class SettingsStore:

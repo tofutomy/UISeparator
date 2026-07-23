@@ -40,6 +40,7 @@ class CanvasView(QGraphicsView):
     brushStroke = Signal(object, bool, int)
     lassoSelected = Signal(object)
     elementClicked = Signal(int, int)
+    promptRemoved = Signal(int, int, bool)
     cursorPosition = Signal(int, int)
 
     def __init__(self, parent=None) -> None:
@@ -95,7 +96,7 @@ class CanvasView(QGraphicsView):
         self._tool = "pan"
         self._origin: QPointF | None = None
         self._stroke: list[tuple[int, int]] = []
-        self._points: list[QGraphicsEllipseItem] = []
+        self._points: list[tuple[QGraphicsEllipseItem, int, int, bool]] = []
         self.brush_size = 24
         self._image_size = (0, 0)
 
@@ -179,11 +180,30 @@ class CanvasView(QGraphicsView):
         self.resetTransform()
 
     def clear_prompts(self) -> None:
-        for point in self._points:
+        for point, _x, _y, _positive in self._points:
             self.scene().removeItem(point)
         self._points.clear()
+        self._origin = None
+        self._stroke.clear()
         self._rubber.hide()
         self._lasso_item.hide()
+
+    def _remove_nearest_prompt(self, event: QMouseEvent) -> bool:
+        nearest_index = -1
+        nearest_distance = 18.0**2
+        click = event.position()
+        for index, (_marker, x, y, _positive) in enumerate(self._points):
+            position = self.mapFromScene(QPointF(x, y))
+            distance = (position.x() - click.x()) ** 2 + (position.y() - click.y()) ** 2
+            if distance <= nearest_distance:
+                nearest_index = index
+                nearest_distance = distance
+        if nearest_index < 0:
+            return False
+        marker, x, y, positive = self._points.pop(nearest_index)
+        self.scene().removeItem(marker)
+        self.promptRemoved.emit(x, y, positive)
+        return True
 
     def _inside(self, point: QPointF) -> bool:
         return 0 <= point.x() < self._image_size[0] and 0 <= point.y() < self._image_size[1]
@@ -205,6 +225,10 @@ class CanvasView(QGraphicsView):
             )
             super().mousePressEvent(synthetic)
             return
+        if event.button() == Qt.MouseButton.RightButton and self._inside(point):
+            if self._remove_nearest_prompt(event):
+                event.accept()
+                return
         if event.button() != Qt.MouseButton.LeftButton or not self._inside(point):
             super().mousePressEvent(event)
             return
@@ -233,8 +257,9 @@ class CanvasView(QGraphicsView):
             marker.setPen(QPen(QColor("white"), 1))
             marker.setZValue(40)
             self.scene().addItem(marker)
-            self._points.append(marker)
-            self.pointAdded.emit(round(point.x()), round(point.y()), positive)
+            x, y = round(point.x()), round(point.y())
+            self._points.append((marker, x, y, positive))
+            self.pointAdded.emit(x, y, positive)
             event.accept()
             return
         if self._tool in {"brush", "eraser"}:

@@ -1,9 +1,10 @@
 from PIL import Image, ImageDraw
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from tests.helpers import make_ui
+from uisep.config import SettingsStore
 from uisep.domain.models import Bounds, LayerKind
 from uisep.domain.project import ProjectStore
 from uisep.ui.canvas import _make_selection_outline
@@ -64,6 +65,78 @@ def test_layer_visibility_toggle_defers_tree_rebuild(qtbot, tmp_path) -> None:
     qtbot.waitUntil(lambda: not store.manifest.layer(layer.id).visible, timeout=2000)
     qtbot.wait(50)
     assert window.layer_tree.topLevelItemCount() == 2
+
+
+def test_stale_tree_selection_is_ignored_after_layer_removal(qtbot, tmp_path) -> None:
+    store = ProjectStore.create(tmp_path / "stale.uisep", make_ui(tmp_path / "input.png"))
+    mask = Image.new("L", (store.manifest.canvas.width, store.manifest.canvas.height), 0)
+    ImageDraw.Draw(mask).rectangle((20, 20, 80, 80), fill=255)
+    layer = store.add_layer_from_mask(mask, "removed", LayerKind.ICON)
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.set_project(store)
+    window._select_layer_id(layer.id)
+    assert window.selected_layer() is not None
+
+    store.manifest.layers.remove(layer)
+    window.refresh_all()
+
+    assert window.selected_layers() == []
+    assert window.layer_tree.topLevelItemCount() == 1
+
+
+def test_prompt_points_can_be_removed_or_cleared(qtbot, tmp_path) -> None:
+    store = ProjectStore.create(tmp_path / "prompts.uisep", make_ui(tmp_path / "input.png"))
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.set_project(store)
+    window.show()
+    qtbot.wait(50)
+
+    window.canvas.set_tool("positive")
+    positive_position = window.canvas.mapFromScene(QPointF(40, 40))
+    qtbot.mouseClick(window.canvas.viewport(), Qt.MouseButton.LeftButton, pos=positive_position)
+    window.canvas.set_tool("negative")
+    negative_position = window.canvas.mapFromScene(QPointF(110, 70))
+    qtbot.mouseClick(window.canvas.viewport(), Qt.MouseButton.LeftButton, pos=negative_position)
+    assert window._positive_points == [(40, 40)]
+    assert window._negative_points == [(110, 70)]
+
+    qtbot.mouseClick(window.canvas.viewport(), Qt.MouseButton.RightButton, pos=positive_position)
+    assert window._positive_points == []
+    assert window._negative_points == [(110, 70)]
+    assert "已删除一个正点" in window.status_label.text()
+
+    window.clear_prompts_action.trigger()
+    assert window._positive_points == []
+    assert window._negative_points == []
+    assert window.canvas._points == []
+    assert window.status_label.text() == "已清空全部 SAM 提示"
+
+
+def test_open_project_remembers_last_directory(qtbot, monkeypatch, tmp_path) -> None:
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    store = ProjectStore.create(projects / "remember.uisep", make_ui(tmp_path / "input.png"))
+    previous = tmp_path / "previous"
+    previous.mkdir()
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.settings_store = SettingsStore(tmp_path / "settings.json")
+    window.settings.last_project_directory = str(previous)
+    captured: dict[str, str] = {}
+
+    def choose_folder(_parent, _title, initial) -> str:
+        captured["initial"] = initial
+        return str(store.root)
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", choose_folder)
+
+    window.open_project()
+
+    assert captured["initial"] == str(previous)
+    assert window.store is not None and window.store.root == store.root
+    assert window.settings_store.load().last_project_directory == str(projects.resolve())
 
 
 def test_coloured_element_overlay_toggles_multiselection(qtbot, tmp_path) -> None:
