@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "models": [
+    {
+      "role": "qwen3_vl_model",
+      "label": "Qwen3-VL 8B Q4_K_M",
+      "repoId": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+      "filename": "Qwen3VL-8B-Instruct-Q4_K_M.gguf",
+      "subdir": "LLM",
+      "license": "Apache-2.0"
+    },
+    {
+      "role": "qwen3_vl_mmproj",
+      "label": "Qwen3-VL vision projector",
+      "repoId": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+      "filename": "mmproj-Qwen3VL-8B-Instruct-F16.gguf",
+      "subdir": "LLM",
+      "license": "Apache-2.0"
+    },
+    {
+      "role": "qwen_layered",
+      "label": "Qwen Image Layered FP8 mixed",
+      "repoId": "Comfy-Org/Qwen-Image-Layered_ComfyUI",
+      "filename": "split_files/diffusion_models/qwen_image_layered_fp8mixed.safetensors",
+      "targetName": "qwen_image_layered_fp8mixed.safetensors",
+      "subdir": "diffusion_models",
+      "license": "Apache-2.0",
+      "size": "20.5 GB",
+      "sha256": "e68c406b1bc08c97382a46dce6ed46699bc18a0f50422d97952ee4e8b63ad50a"
+    },
+    {
+      "role": "qwen_layered_vae",
+      "label": "Qwen Image Layered VAE",
+      "repoId": "Comfy-Org/Qwen-Image-Layered_ComfyUI",
+      "filename": "split_files/vae/qwen_image_layered_vae.safetensors",
+      "targetName": "qwen_image_layered_vae.safetensors",
+      "subdir": "vae",
+      "license": "Apache-2.0"
+    },
+    {
+      "role": "ppocr_v6_det",
+      "label": "PP-OCRv6 medium text detection",
+      "repoId": "PaddlePaddle/PP-OCRv6_medium_det",
+      "snapshot": true,
+      "targetDir": "detection",
+      "subdir": "ocr",
+      "license": "Apache-2.0",
+      "size": "约 100 MB（以来源清单为准）"
+    },
+    {
+      "role": "ppocr_v6_rec",
+      "label": "PP-OCRv6 medium multilingual recognition",
+      "repoId": "PaddlePaddle/PP-OCRv6_medium_rec",
+      "snapshot": true,
+      "targetDir": "recognition",
+      "subdir": "ocr",
+      "license": "Apache-2.0",
+      "size": "约 100 MB（以来源清单为准）"
+    }
+  ]
+}

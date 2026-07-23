@@ -1,0 +1,69 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uisep"
+version = "0.1.0"
+description = "SAM 3.1 powered game UI decomposition desktop tool"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+authors = [{ name = "UI Separator" }]
+dependencies = [
+  "PySide6>=6.8,<7",
+  "Pillow>=11,<13",
+  "numpy>=2,<3",
+  "opencv-python-headless>=4.10,<5",
+  "httpx>=0.28,<1",
+  "websockets>=15,<17",
+  "pydantic>=2.10,<3",
+  "platformdirs>=4.3,<5",
+  "huggingface-hub>=0.30,<2",
+  "PyMatting>=1.1,<2",
+  "psd-tools>=1.10,<2",
+]
+
+[project.optional-dependencies]
+ocr = [
+  "paddleocr>=3.5,<4",
+  "paddlepaddle>=3,<4",
+]
+psd = ["PhotoshopAPI>=0.9.1,<1"]
+dev = [
+  "pytest>=8.3,<10",
+  "pytest-cov>=6,<8",
+  "pytest-qt>=4.4,<5",
+  "ruff>=0.11,<1",
+  "PyInstaller>=6.12,<7",
+]
+
+[project.scripts]
+uisep = "uisep.app:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+uisep = [
+  "resources/**/*.json",
+  "resources/**/*.qss",
+  "resources/**/*.md",
+]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+qt_api = "pyside6"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]

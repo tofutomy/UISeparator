@@ -1,0 +1,1 @@
+"""UI Separator test suite."""
