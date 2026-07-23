@@ -8,6 +8,9 @@ from uisep.services.model_registry import ModelRegistry
 def test_model_registry_scans_comfy_layout(tmp_path: Path) -> None:
     files = {
         "checkpoints/sam3.1_ui.safetensors": b"sam",
+        "checkpoints/sam2.1-hiera-large/model.safetensors": b"sam2",
+        "checkpoints/sam2.1-hiera-large/config.json": b"{}",
+        "checkpoints/sam2.1-hiera-large/processor_config.json": b"{}",
         "diffusion_models/qwen_image_layered_bf16.safetensors": b"legacy-layered",
         "diffusion_models/qwen_image_layered_fp8mixed.safetensors": b"layered",
         "vae/qwen_image_layered_vae.safetensors": b"vae",
@@ -20,6 +23,7 @@ def test_model_registry_scans_comfy_layout(tmp_path: Path) -> None:
         path.write_bytes(data)
     registry = ModelRegistry(tmp_path)
     assert registry.get("sam31").name == "sam3.1_ui.safetensors"
+    assert registry.get("sam2_automatic").name == "model.safetensors"
     assert registry.get("qwen_layered").name == "qwen_image_layered_fp8mixed.safetensors"
     assert registry.get("qwen_layered_bf16").name == "qwen_image_layered_bf16.safetensors"
     assert registry.get("qwen3_vl_mmproj") is not None

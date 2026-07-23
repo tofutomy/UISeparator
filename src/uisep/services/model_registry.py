@@ -33,6 +33,13 @@ class ModelStatus:
 
 MODEL_SPECS: tuple[ModelSpec, ...] = (
     ModelSpec("sam31", "SAM 3.1", "checkpoints", ("*sam3.1*.safetensors", "*sam31*.safetensors")),
+    ModelSpec(
+        "sam2_automatic",
+        "SAM 2.1 Hiera Large（全量分割）",
+        "checkpoints/sam2.1-hiera-large",
+        ("model.safetensors",),
+        False,
+    ),
     ModelSpec("birefnet", "BiRefNet", "background_removal", ("*birefnet*.safetensors",), False),
     ModelSpec(
         "qwen_layered",
@@ -168,10 +175,16 @@ class ModelDownloadManager:
         if entry.get("snapshot"):
             target = self.model_root / str(entry["subdir"]) / str(entry["targetDir"])
             target.mkdir(parents=True, exist_ok=True)
+            allow_patterns = entry.get("allowPatterns")
             snapshot_download(
                 repo_id=str(entry["repoId"]),
                 local_dir=target,
                 resume_download=True,
+                allow_patterns=(
+                    [str(pattern) for pattern in allow_patterns]
+                    if isinstance(allow_patterns, list)
+                    else None
+                ),
             )
             if progress:
                 progress(f"已安装 {entry['label']}")

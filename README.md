@@ -1,8 +1,8 @@
 # UI Separator
 
 UI Separator 是一个面向游戏美术的 Windows 桌面工具。它把扁平 UI 效果图保存为可编辑的
-`.uisep` 工程，并提供图层、透明掩码、OCR 文本、SAM 3.1 精修、Qwen 分层/补全、PSD 及
-游戏布局 JSON 导出。
+`.uisep` 工程，并提供图层、透明掩码、OCR 文本、SAM 2.1 全量分割、SAM 3.1 提示精修、
+Qwen 分层/补全、PSD 及游戏布局 JSON 导出。
 
 ## 使用说明
 
@@ -13,7 +13,9 @@ UI Separator 是一个面向游戏美术的 Windows 桌面工具。它把扁平 
 - 新建、打开和自动保存 `.uisep` 工程。
 - OpenGL 加速画布、缩放/平移、框选、画笔与橡皮掩码编辑。
 - 图层树、显隐、锁定、顺序、透明度、混合模式和九宫格元数据。
-- 无模型时使用本地图像算法生成可编辑候选；模型齐全后启用 Qwen3-VL、SAM 3.1、
+- 全量和混合模式使用官方 `facebook/sam2.1-hiera-large` 密集点与多裁剪自动掩码；不依赖
+  ComfyUI 自定义节点，SAM 3.1 只补充分割未匹配候选并负责框/正负点修正。
+- 无模型时自动回退本地图像算法；模型齐全后启用 Qwen3-VL、SAM 2.1、SAM 3.1、
   Qwen-Image-Layered 和 Qwen inpainting。
 - 自动连接或启动本地 ComfyUI，也可连接远程 ComfyUI。
 - 项目内置 `llama-server` 运行时，用户无需配置外部可执行文件。
@@ -32,6 +34,12 @@ OCR 是可选依赖：
 python -m pip install -e ".[ocr]"
 ```
 
+从源码运行且不复用 ComfyUI 的 GPU Python 时，可安装直接推理依赖：
+
+```powershell
+python -m pip install -e ".[sam2]"
+```
+
 首次构建便携包前获取内置 llama.cpp 运行时：
 
 ```powershell
@@ -40,7 +48,10 @@ python -m PyInstaller packaging/uisep.spec --noconfirm
 ```
 
 模型根目录默认指向 `I:\Stable diffusion\ComfyUI-aki-v3\ComfyUI\models`，可在设置中修改。
-模型权重不会复制进应用目录。
+SAM 2.1 权重由模型管理器安装到 `checkpoints/sam2.1-hiera-large/`。便携 EXE 默认只复用
+本地 ComfyUI 发行版的 CUDA Python 运行时，模型权重不会复制进应用目录。
+若该发行版缺少 Transformers，运行
+`.\scripts\prepare_sam2_runtime.ps1 -ComfyRoot "<ComfyUI目录>"` 完成检测和补装。
 
 ## 安全与数据边界
 

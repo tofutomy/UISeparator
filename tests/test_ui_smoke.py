@@ -17,6 +17,20 @@ def test_main_window_starts_without_external_llama_path(qtbot) -> None:
     assert window.windowTitle() == "UI Separator"
     assert not hasattr(window.settings, "llama_server_path")
     assert "runtime" in str(window.llama_runtime.root).lower()
+    assert window.analysis_mode_combo.currentData() in {"quick", "exhaustive", "hybrid"}
+
+
+def test_analysis_candidate_mode_is_persisted_from_toolbar(qtbot, tmp_path) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.settings_store = SettingsStore(tmp_path / "settings.json")
+    window.analysis_mode_combo.setCurrentIndex(window.analysis_mode_combo.findData("quick"))
+    index = window.analysis_mode_combo.findData("exhaustive")
+
+    window.analysis_mode_combo.setCurrentIndex(index)
+
+    assert window.settings.analysis_candidate_mode == "exhaustive"
+    assert window.settings_store.load().analysis_candidate_mode == "exhaustive"
 
 
 def test_failed_worker_is_released_only_after_thread_stops(qtbot, monkeypatch, tmp_path) -> None:
@@ -231,3 +245,62 @@ def test_overlay_selection_can_merge_with_one_refresh(qtbot, tmp_path) -> None:
     assert not store.manifest.layer(first.id).visible
     assert not store.manifest.layer(second.id).visible
     assert window.selected_layer().name == "first + second"
+
+
+def test_brush_eraser_size_preview_outline_and_persistence(qtbot, tmp_path) -> None:
+    store = ProjectStore.create(tmp_path / "brush.uisep", make_ui(tmp_path / "input.png"))
+    mask = Image.new("L", (store.manifest.canvas.width, store.manifest.canvas.height), 0)
+    ImageDraw.Draw(mask).rectangle((20, 20, 100, 100), fill=255)
+    layer = store.add_layer_from_mask(mask, "editable", LayerKind.ICON)
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.settings_store = SettingsStore(tmp_path / "settings.json")
+    window.set_project(store)
+    window._select_layer_id(layer.id)
+    window.show()
+    qtbot.wait(50)
+
+    window._set_canvas_tool("brush")
+    window.brush_size_spin.setValue(73)
+    position = window.canvas.mapFromScene(QPointF(60, 60))
+    qtbot.mouseMove(window.canvas.viewport(), pos=position)
+
+    assert window.canvas._brush_preview.isVisible()
+    assert window.canvas._brush_preview.rect().width() == 73
+    assert window.canvas._brush_preview.pen().color() == QColor("#62c6ff")
+    assert window.settings_store.load().brush_size == 73
+
+    window._set_canvas_tool("eraser")
+    outline = window.canvas._mask_pixmap.toImage()
+    assert window.canvas._brush_preview.pen().color() == QColor("#ff6b6e")
+    assert window.canvas._mask.opacity() == 1.0
+    assert outline.pixelColor(60, 60).alpha() == 0
+    assert outline.pixelColor(18, 60).alpha() > 0
+
+    window._set_canvas_tool("pan")
+    assert window.canvas._mask.opacity() == 0.62
+    assert not window.canvas._brush_preview.isVisible()
+
+
+def test_operation_log_groups_steps_and_prints_elapsed_time(qtbot) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    delivered: list[str] = []
+
+    def operation(progress, _cancel):
+        progress("准备输入", 0.1)
+        progress("建立图层 1/2", 0.5)
+        progress("建立图层 2/2", 0.9)
+        progress("日志测试完成", 1.0)
+        return "done"
+
+    window._start_task("日志测试", operation, delivered.append)
+    qtbot.waitUntil(lambda: delivered == ["done"], timeout=5000)
+
+    log = window.operation_log.toPlainText()
+    assert "开始：日志测试" in log
+    assert "准备输入；耗时" in log
+    assert log.count("融合 Alpha 并建立图层；耗时") == 1
+    assert "日志测试完成" in log
+    assert "日志测试 完成；总耗时" in log
+    assert window.dockWidgetArea(window.operation_log_dock) == Qt.DockWidgetArea.BottomDockWidgetArea

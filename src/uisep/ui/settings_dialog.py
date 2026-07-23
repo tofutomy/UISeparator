@@ -5,8 +5,10 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -26,6 +28,7 @@ from PySide6.QtWidgets import (
 from uisep.config import AppSettings
 from uisep.services.llama_runtime import LlamaRuntimeManager
 from uisep.services.model_registry import ModelDownloadManager, ModelRegistry
+from uisep.services.sam2_automatic import Sam2AutomaticMaskService
 
 
 class SettingsDialog(QDialog):
@@ -39,6 +42,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._connection_tab(), "ComfyUI")
         tabs.addTab(self._runtime_tab(), "内置运行时")
         tabs.addTab(self._model_tab(), "模型管理")
+        tabs.addTab(self._sam2_tab(), "全量分割")
         tabs.addTab(self._behaviour_tab(), "任务")
         layout.addWidget(tabs)
         buttons = QDialogButtonBox(
@@ -126,7 +130,9 @@ class SettingsDialog(QDialog):
         row.addWidget(download)
         row.addStretch(1)
         layout.addLayout(row)
-        self.model_note = QLabel("SAM 权重受官方许可约束，本应用不会自动分发。")
+        self.model_note = QLabel(
+            "SAM 2.1 可从官方 Meta 模型页下载；SAM 3.1 权重需按其官方许可手动安装。"
+        )
         self.model_note.setWordWrap(True)
         layout.addWidget(self.model_note)
         return page
@@ -145,9 +151,78 @@ class SettingsDialog(QDialog):
         self.max_components = QSpinBox()
         self.max_components.setRange(4, 256)
         self.max_components.setValue(self._original.max_auto_components)
+        self.candidate_mode = QComboBox()
+        self.candidate_mode.addItem("快速：语义框 + 基础轮廓", "quick")
+        self.candidate_mode.addItem("全量：SAM2.1 自动掩码", "exhaustive")
+        self.candidate_mode.addItem("混合：SAM2.1、语义和 OCR（推荐）", "hybrid")
+        selected_mode = self.candidate_mode.findData(self._original.analysis_candidate_mode)
+        self.candidate_mode.setCurrentIndex(max(0, selected_mode))
+        self.candidate_mode.setToolTip(
+            "快速模式耗时较短；全量模式使用官方 SAM2.1；混合模式兼顾语义名称与召回率。"
+        )
         form.addRow("任务超时", self.timeout)
         form.addRow("自动保存间隔", self.autosave)
         form.addRow("自动组件上限", self.max_components)
+        form.addRow("候选生成模式", self.candidate_mode)
+        return page
+
+    def _sam2_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+        runtime = Sam2AutomaticMaskService(Path(self.comfy_root.text()))
+        status = runtime.validate()
+        runtime_text = (
+            f"GPU Python：{status.python}\n"
+            + ("运行时路径已找到" if status.available else "；".join(status.problems))
+        )
+        runtime_label = QLabel(runtime_text)
+        runtime_label.setWordWrap(True)
+        runtime_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+        self.sam2_points_per_crop = QSpinBox()
+        self.sam2_points_per_crop.setRange(8, 64)
+        self.sam2_points_per_crop.setValue(self._original.sam2_points_per_crop)
+        self.sam2_points_per_crop.setToolTip("每个裁剪边长上的采样点数；越大越容易发现小元素，但耗时更长。")
+        self.sam2_points_per_batch = QSpinBox()
+        self.sam2_points_per_batch.setRange(1, 256)
+        self.sam2_points_per_batch.setValue(self._original.sam2_points_per_batch)
+        self.sam2_points_per_batch.setToolTip("一次送入显卡的提示点数量；显存不足时降低。")
+        self.sam2_crop_layers = QSpinBox()
+        self.sam2_crop_layers.setRange(0, 2)
+        self.sam2_crop_layers.setValue(self._original.sam2_crop_layers)
+        self.sam2_crop_layers.setToolTip("额外多尺度裁剪层数；1 层适合 1080p UI。")
+        self.sam2_pred_iou = QDoubleSpinBox()
+        self.sam2_pred_iou.setRange(0.0, 1.0)
+        self.sam2_pred_iou.setSingleStep(0.01)
+        self.sam2_pred_iou.setDecimals(2)
+        self.sam2_pred_iou.setValue(self._original.sam2_pred_iou_threshold)
+        self.sam2_stability = QDoubleSpinBox()
+        self.sam2_stability.setRange(0.0, 1.0)
+        self.sam2_stability.setSingleStep(0.01)
+        self.sam2_stability.setDecimals(2)
+        self.sam2_stability.setValue(self._original.sam2_stability_threshold)
+        self.sam2_minimum_area = QSpinBox()
+        self.sam2_minimum_area.setRange(1, 65536)
+        self.sam2_minimum_area.setValue(self._original.sam2_minimum_area)
+        self.sam2_minimum_area.setSuffix(" px")
+        self.sam2_maximum_masks = QSpinBox()
+        self.sam2_maximum_masks.setRange(16, 2048)
+        self.sam2_maximum_masks.setValue(self._original.sam2_maximum_masks)
+
+        form.addRow("运行时", runtime_label)
+        form.addRow("点阵边长", self.sam2_points_per_crop)
+        form.addRow("单批提示点", self.sam2_points_per_batch)
+        form.addRow("多裁剪层数", self.sam2_crop_layers)
+        form.addRow("预测 IoU 阈值", self.sam2_pred_iou)
+        form.addRow("稳定度阈值", self.sam2_stability)
+        form.addRow("最小掩码面积", self.sam2_minimum_area)
+        form.addRow("原始掩码上限", self.sam2_maximum_masks)
+        note = QLabel(
+            "全量与混合模式使用官方 facebook/sam2.1-hiera-large。"
+            "降低两个阈值可提高召回率，但会增加碎片和重复候选。"
+        )
+        note.setWordWrap(True)
+        form.addRow("", note)
         return page
 
     def _browse(self, edit: QLineEdit) -> None:
@@ -225,5 +300,13 @@ class SettingsDialog(QDialog):
                 "analysis_timeout_seconds": self.timeout.value(),
                 "autosave_seconds": self.autosave.value(),
                 "max_auto_components": self.max_components.value(),
+                "analysis_candidate_mode": str(self.candidate_mode.currentData()),
+                "sam2_points_per_crop": self.sam2_points_per_crop.value(),
+                "sam2_points_per_batch": self.sam2_points_per_batch.value(),
+                "sam2_crop_layers": self.sam2_crop_layers.value(),
+                "sam2_pred_iou_threshold": self.sam2_pred_iou.value(),
+                "sam2_stability_threshold": self.sam2_stability.value(),
+                "sam2_minimum_area": self.sam2_minimum_area.value(),
+                "sam2_maximum_masks": self.sam2_maximum_masks.value(),
             }
         )

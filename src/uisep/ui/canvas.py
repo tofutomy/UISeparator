@@ -4,7 +4,7 @@ import os
 
 from PIL import Image, ImageChops, ImageFilter
 from PIL.ImageQt import ImageQt
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
@@ -93,11 +93,16 @@ class CanvasView(QGraphicsView):
         self._lasso_item.setZValue(30)
         self._lasso_item.hide()
         self.scene().addItem(self._lasso_item)
+        self._brush_preview = QGraphicsEllipseItem()
+        self._brush_preview.setZValue(50)
+        self._brush_preview.hide()
+        self.scene().addItem(self._brush_preview)
         self._tool = "pan"
         self._origin: QPointF | None = None
         self._stroke: list[tuple[int, int]] = []
         self._points: list[tuple[QGraphicsEllipseItem, int, int, bool]] = []
         self.brush_size = 24
+        self._brush_preview_center: QPointF | None = None
         self._image_size = (0, 0)
 
     @property
@@ -114,6 +119,30 @@ class CanvasView(QGraphicsView):
             QGraphicsView.DragMode.ScrollHandDrag if tool == "pan" else QGraphicsView.DragMode.NoDrag
         )
         self._update_cursor()
+        self._update_brush_preview()
+
+    def set_brush_size(self, size: int) -> None:
+        self.brush_size = max(1, min(256, int(size)))
+        self._update_brush_preview()
+
+    def _update_brush_preview(self, point: QPointF | None = None) -> None:
+        if point is not None:
+            self._brush_preview_center = point if self._inside(point) else None
+        center = self._brush_preview_center
+        if (
+            center is None
+            or self._tool not in {"brush", "eraser"}
+            or self.element_overlay_visible
+            or not self._inside(center)
+        ):
+            self._brush_preview.hide()
+            return
+        radius = self.brush_size / 2
+        self._brush_preview.setRect(center.x() - radius, center.y() - radius, self.brush_size, self.brush_size)
+        pen = QPen(QColor("#62c6ff") if self._tool == "brush" else QColor("#ff6b6e"), 1.5)
+        pen.setCosmetic(True)
+        self._brush_preview.setPen(pen)
+        self._brush_preview.show()
 
     def _update_cursor(self) -> None:
         if self.element_overlay_visible:
@@ -162,6 +191,7 @@ class CanvasView(QGraphicsView):
             self._element_overlay.setPixmap(self._element_overlay_pixmap)
             self._element_overlay.hide()
             self._update_cursor()
+            self._update_brush_preview()
             return
         if image is not self._element_overlay_image:
             rgba = image.convert("RGBA")
@@ -171,6 +201,7 @@ class CanvasView(QGraphicsView):
             self._element_overlay_image = image
         self._element_overlay.show()
         self._update_cursor()
+        self._update_brush_preview()
 
     def fit_image(self) -> None:
         if self._image_size[0] > 0:
@@ -270,6 +301,7 @@ class CanvasView(QGraphicsView):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         point = self._scene_point(event)
+        self._update_brush_preview(point)
         if self._inside(point):
             self.cursorPosition.emit(round(point.x()), round(point.y()))
         if self._origin is not None and self._tool == "box":
@@ -292,6 +324,11 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
         super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        self._brush_preview_center = None
+        self._brush_preview.hide()
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton:

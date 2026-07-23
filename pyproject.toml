@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "uisep"
 version = "0.1.0"
-description = "SAM 3.1 powered game UI decomposition desktop tool"
+description = "SAM 2.1 and SAM 3.1 powered game UI decomposition desktop tool"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Proprietary" }
@@ -30,6 +30,11 @@ ocr = [
   "paddlepaddle>=3,<4",
 ]
 psd = ["PhotoshopAPI>=0.9.1,<1"]
+sam2 = [
+  "transformers>=4.57.6,<6",
+  "torch>=2.5.1",
+  "torchvision>=0.20.1",
+]
 dev = [
   "pytest>=8.3,<10",
   "pytest-cov>=6,<8",
@@ -53,6 +58,7 @@ uisep = [
   "resources/**/*.json",
   "resources/**/*.qss",
   "resources/**/*.md",
+  "resources/**/*.py",
 ]
 
 [tool.pytest.ini_options]

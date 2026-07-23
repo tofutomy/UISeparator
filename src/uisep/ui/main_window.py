@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import colorsys
+import re
 import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
+from time import monotonic
 
 import cv2
 import numpy as np
@@ -114,6 +116,11 @@ class MainWindow(QMainWindow):
         self._sam_bounds: Bounds | None = None
         self._positive_points: list[tuple[int, int]] = []
         self._negative_points: list[tuple[int, int]] = []
+        self._task_name = ""
+        self._task_started_at: float | None = None
+        self._task_step_key = ""
+        self._task_step_label = ""
+        self._task_step_started_at: float | None = None
         self.setWindowTitle("UI Separator")
         self.resize(1540, 920)
         self.setMinimumSize(1060, 680)
@@ -208,6 +215,19 @@ class MainWindow(QMainWindow):
         self.addToolBar(toolbar)
         toolbar.addActions([self.new_action, self.open_action, self.save_action])
         toolbar.addSeparator()
+        toolbar.addWidget(QLabel("候选 "))
+        self.analysis_mode_combo = QComboBox()
+        self.analysis_mode_combo.addItem("快速", "quick")
+        self.analysis_mode_combo.addItem("全量", "exhaustive")
+        self.analysis_mode_combo.addItem("混合（推荐）", "hybrid")
+        selected_mode = self.analysis_mode_combo.findData(self.settings.analysis_candidate_mode)
+        self.analysis_mode_combo.setCurrentIndex(max(0, selected_mode))
+        self.analysis_mode_combo.setToolTip(
+            "快速：语义框和基础轮廓；全量：SAM2.1 官方自动掩码；"
+            "混合：合并 SAM2.1、语义、OCR 和分层候选。"
+        )
+        self.analysis_mode_combo.currentIndexChanged.connect(self._analysis_mode_changed)
+        toolbar.addWidget(self.analysis_mode_combo)
         toolbar.addAction(self.analyse_action)
         toolbar.addAction(self.export_action)
         toolbar.addSeparator()
@@ -230,18 +250,20 @@ class MainWindow(QMainWindow):
                 action.setChecked(True)
             if tool in {"positive", "negative"}:
                 action.setToolTip("左键添加提示点；右键点击点附近删除；Esc 清空全部提示")
-            action.triggered.connect(lambda checked=False, value=tool: self.canvas.set_tool(value))
+            action.triggered.connect(lambda checked=False, value=tool: self._set_canvas_tool(value))
             group.addAction(action)
             toolbar.addAction(action)
         toolbar.addAction(self.clear_prompts_action)
         toolbar.addSeparator()
-        toolbar.addWidget(QLabel("画笔 "))
-        brush = QSpinBox()
-        brush.setRange(1, 256)
-        brush.setValue(self.canvas.brush_size)
-        brush.setSuffix(" px")
-        brush.valueChanged.connect(lambda value: setattr(self.canvas, "brush_size", value))
-        toolbar.addWidget(brush)
+        toolbar.addWidget(QLabel("画笔/橡皮大小 "))
+        self.brush_size_spin = QSpinBox()
+        self.brush_size_spin.setRange(1, 256)
+        self.brush_size_spin.setValue(self.settings.brush_size)
+        self.brush_size_spin.setSuffix(" px")
+        self.brush_size_spin.setToolTip("画布圆圈显示实际像素直径；该数值会自动记住")
+        self.brush_size_spin.valueChanged.connect(self._set_brush_size)
+        self.canvas.set_brush_size(self.settings.brush_size)
+        toolbar.addWidget(self.brush_size_spin)
         fit = self._action("适合窗口", self.canvas.fit_image, "0")
         toolbar.addAction(fit)
         toolbar.addSeparator()
@@ -251,6 +273,16 @@ class MainWindow(QMainWindow):
         self.view_mode.addItems(["原图", "重合成", "误差热图", "选中图层"])
         self.view_mode.currentTextChanged.connect(self.refresh_canvas)
         toolbar.addWidget(self.view_mode)
+
+    def _analysis_mode_changed(self, _index: int) -> None:
+        mode = self.analysis_mode_combo.currentData()
+        if mode not in {"quick", "exhaustive", "hybrid"}:
+            return
+        self.settings.analysis_candidate_mode = mode
+        self.settings_store.save(self.settings)
+        labels = {"quick": "快速", "exhaustive": "全量", "hybrid": "混合"}
+        if hasattr(self, "status_label"):
+            self.status_label.setText(f"候选模式已切换为：{labels[mode]}")
 
     def _build_right_dock(self) -> None:
         dock = QDockWidget("工程", self)
@@ -372,6 +404,18 @@ class MainWindow(QMainWindow):
         return page
 
     def _build_status(self) -> None:
+        self.operation_log_dock = QDockWidget("操作日志", self)
+        self.operation_log_dock.setObjectName("operation-log")
+        self.operation_log_dock.setAllowedAreas(Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.operation_log_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
+        self.operation_log = QPlainTextEdit()
+        self.operation_log.setReadOnly(True)
+        self.operation_log.setMaximumBlockCount(200)
+        self.operation_log.setMinimumHeight(68)
+        self.operation_log.setMaximumHeight(105)
+        self.operation_log.setPlaceholderText("任务执行步骤和耗时会显示在这里")
+        self.operation_log_dock.setWidget(self.operation_log)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.operation_log_dock)
         self.status_label = QLabel("就绪")
         self.progress = QProgressBar()
         self.progress.setFixedWidth(220)
@@ -394,6 +438,23 @@ class MainWindow(QMainWindow):
         self.canvas.elementClicked.connect(self._element_overlay_clicked)
         self.canvas.promptRemoved.connect(self._prompt_removed)
         self.canvas.cursorPosition.connect(lambda x, y: self.coordinate_label.setText(f"x {x}  y {y}"))
+
+    def _set_canvas_tool(self, tool: str) -> None:
+        previous = self.canvas.tool
+        self.canvas.set_tool(tool)
+        if tool in {"brush", "eraser"} or previous == "eraser":
+            self.refresh_canvas()
+
+    @Slot(int)
+    def _set_brush_size(self, value: int) -> None:
+        self.canvas.set_brush_size(value)
+        if self.settings.brush_size == value:
+            return
+        self.settings.brush_size = value
+        try:
+            self.settings_store.save(self.settings)
+        except OSError as error:
+            self.status_label.setText(f"无法记住画笔/橡皮大小：{error}")
 
     # ---------- project lifecycle ----------
     def new_project(self) -> None:
@@ -518,7 +579,17 @@ class MainWindow(QMainWindow):
             try:
                 return pipeline.run(
                     store,
-                    options=AnalysisOptions(max_components=settings.max_auto_components),
+                    options=AnalysisOptions(
+                        candidate_mode=settings.analysis_candidate_mode,
+                        max_components=settings.max_auto_components,
+                        sam2_points_per_crop=settings.sam2_points_per_crop,
+                        sam2_points_per_batch=settings.sam2_points_per_batch,
+                        sam2_crop_layers=settings.sam2_crop_layers,
+                        sam2_pred_iou_threshold=settings.sam2_pred_iou_threshold,
+                        sam2_stability_threshold=settings.sam2_stability_threshold,
+                        sam2_minimum_area=settings.sam2_minimum_area,
+                        sam2_maximum_masks=settings.sam2_maximum_masks,
+                    ),
                     progress=progress,
                     cancel=cancel,
                 )
@@ -546,8 +617,14 @@ class MainWindow(QMainWindow):
                     )
                 )
         self.refresh_all()
+        mode_label = {
+            "quick": "快速",
+            "exhaustive": "全量",
+            "hybrid": "混合",
+        }.get(result.candidate_mode, result.candidate_mode)
         summary = (
-            f"识别候选：{result.proposal_count}\n新建图层：{len(result.created_layer_ids)}\n"
+            f"候选模式：{mode_label}\n识别候选：{result.proposal_count}\n"
+            f"新建图层：{len(result.created_layer_ids)}\n"
             f"OCR 文字：{result.ocr_count}\n待检查冲突：{result.conflicts}\n警告：{len(result.warnings)}"
         )
         self.status_label.setText(
@@ -1174,7 +1251,11 @@ class MainWindow(QMainWindow):
                 else:
                     self.canvas.set_element_overlay(None)
                     layer = self.selected_layer()
-                    self.canvas.set_mask(self._layer_mask(layer) if layer and layer.mask_asset else None)
+                    mask = self._layer_mask(layer) if layer and layer.mask_asset else None
+                    if self.canvas.tool == "eraser":
+                        self.canvas.set_mask(mask, QColor(255, 91, 110), outline=True)
+                    else:
+                        self.canvas.set_mask(mask)
             finally:
                 self.canvas.setUpdatesEnabled(True)
                 self.canvas.viewport().update()
@@ -1334,6 +1415,11 @@ class MainWindow(QMainWindow):
             )
             self.settings = dialog.settings()
             self.settings_store.save(self.settings)
+            mode_index = self.analysis_mode_combo.findData(self.settings.analysis_candidate_mode)
+            if mode_index >= 0:
+                self.analysis_mode_combo.blockSignals(True)
+                self.analysis_mode_combo.setCurrentIndex(mode_index)
+                self.analysis_mode_combo.blockSignals(False)
             new_connection = (
                 self.settings.comfy_url,
                 self.settings.comfy_root,
@@ -1365,6 +1451,12 @@ class MainWindow(QMainWindow):
         self._task_callback = finished
         self._task_result = None
         self._task_error = None
+        self._task_name = name
+        self._task_started_at = monotonic()
+        self._task_step_key = ""
+        self._task_step_label = ""
+        self._task_step_started_at = None
+        self._append_operation_log(f"▶ 开始：{name}")
         self._thread = QThread(self)
         self._worker = TaskWorker(function, self._cancel)
         self._worker.moveToThread(self._thread)
@@ -1382,6 +1474,7 @@ class MainWindow(QMainWindow):
     @Slot(str, object)
     def _task_progress(self, message: str, value: object) -> None:
         self.status_label.setText(message)
+        self._track_task_step(message, value)
         if value is None:
             self.progress.setRange(0, 0)
         else:
@@ -1393,6 +1486,18 @@ class MainWindow(QMainWindow):
         callback = self._task_callback
         result = self._task_result
         error = self._task_error
+        cancelled = bool(self._cancel and self._cancel.is_set())
+        self._finish_task_step("✗" if error else "✓")
+        elapsed = monotonic() - self._task_started_at if self._task_started_at is not None else 0.0
+        if error:
+            outcome = "已取消" if cancelled else f"失败：{error.splitlines()[0]}"
+            self._append_operation_log(
+                f"■ {self._task_name} {outcome}；总耗时 {self._format_elapsed(elapsed)}"
+            )
+        else:
+            self._append_operation_log(
+                f"■ {self._task_name} 完成；总耗时 {self._format_elapsed(elapsed)}"
+            )
         self._busy = False
         self._set_busy_ui(False, "就绪")
         self._thread = None
@@ -1401,7 +1506,63 @@ class MainWindow(QMainWindow):
         self._task_callback = None
         self._task_result = None
         self._task_error = None
+        self._task_name = ""
+        self._task_started_at = None
+        self._task_step_key = ""
+        self._task_step_label = ""
+        self._task_step_started_at = None
         QTimer.singleShot(0, lambda: self._deliver_task_result(callback, result, error))
+
+    def _append_operation_log(self, message: str) -> None:
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        self.operation_log.appendPlainText(f"[{timestamp}] {message}")
+        scroll = self.operation_log.verticalScrollBar()
+        scroll.setValue(scroll.maximum())
+
+    @staticmethod
+    def _normalise_task_step(message: str) -> tuple[str, str]:
+        label = re.sub(r"\s+\d+\s*/\s*\d+\s*$", "", message).strip()
+        if label == "建立图层" or label == "融合 Alpha 并建立图层":
+            return "建立图层", "融合 Alpha 并建立图层"
+        return label, label
+
+    @staticmethod
+    def _format_elapsed(seconds: float) -> str:
+        if seconds < 1:
+            return f"{seconds:.2f} 秒"
+        if seconds < 60:
+            return f"{seconds:.1f} 秒"
+        minutes, remainder = divmod(seconds, 60)
+        return f"{int(minutes)} 分 {remainder:.1f} 秒"
+
+    def _track_task_step(self, message: str, value: object) -> None:
+        try:
+            completed = value is not None and float(value) >= 1.0 and message.endswith("完成")
+        except (TypeError, ValueError):
+            completed = False
+        if completed:
+            self._finish_task_step()
+            self._append_operation_log(f"✓ {message}")
+            return
+        key, label = self._normalise_task_step(message)
+        if not key or key == self._task_step_key:
+            return
+        self._finish_task_step()
+        self._task_step_key = key
+        self._task_step_label = label
+        self._task_step_started_at = monotonic()
+        self._append_operation_log(f"… {label}")
+
+    def _finish_task_step(self, marker: str = "✓") -> None:
+        if not self._task_step_key or self._task_step_started_at is None:
+            return
+        elapsed = monotonic() - self._task_step_started_at
+        self._append_operation_log(
+            f"{marker} {self._task_step_label}；耗时 {self._format_elapsed(elapsed)}"
+        )
+        self._task_step_key = ""
+        self._task_step_label = ""
+        self._task_step_started_at = None
 
     @Slot(object)
     def _capture_task_success(self, result: object) -> None:
@@ -1462,6 +1623,7 @@ class MainWindow(QMainWindow):
         self.cancel_button.setVisible(busy)
         self.layer_tree.setEnabled(not busy)
         self.canvas.setEnabled(not busy)
+        self.analysis_mode_combo.setEnabled(not busy)
         self.analyse_action.setEnabled(not busy and self.store is not None)
         self.element_overlay_action.setEnabled(not busy and self.store is not None)
         self.clear_prompts_action.setEnabled(not busy and self.store is not None)

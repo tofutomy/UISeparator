@@ -2,6 +2,22 @@
   "schemaVersion": 1,
   "models": [
     {
+      "role": "sam2_automatic",
+      "label": "SAM 2.1 Hiera Large（全量分割）",
+      "repoId": "facebook/sam2.1-hiera-large",
+      "snapshot": true,
+      "targetDir": "sam2.1-hiera-large",
+      "subdir": "checkpoints",
+      "allowPatterns": [
+        "config.json",
+        "processor_config.json",
+        "model.safetensors",
+        "README.md"
+      ],
+      "license": "Apache-2.0",
+      "size": "约 900 MB"
+    },
+    {
       "role": "qwen3_vl_model",
       "label": "Qwen3-VL 8B Q4_K_M",
       "repoId": "Qwen/Qwen3-VL-8B-Instruct-GGUF",

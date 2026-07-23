@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from uisep.paths import app_data_root
 
 DEFAULT_COMFY_ROOT = Path(r"I:\Stable diffusion\ComfyUI-aki-v3\ComfyUI")
+AnalysisCandidateMode = Literal["quick", "exhaustive", "hybrid"]
 
 
 class AppSettings(BaseModel):
@@ -31,6 +33,15 @@ class AppSettings(BaseModel):
     analysis_timeout_seconds: int = Field(default=600, ge=30, le=3600)
     autosave_seconds: int = Field(default=20, ge=5, le=600)
     max_auto_components: int = Field(default=64, ge=4, le=256)
+    analysis_candidate_mode: AnalysisCandidateMode = "hybrid"
+    sam2_points_per_crop: int = Field(default=32, ge=8, le=64)
+    sam2_points_per_batch: int = Field(default=64, ge=1, le=256)
+    sam2_crop_layers: int = Field(default=1, ge=0, le=2)
+    sam2_pred_iou_threshold: float = Field(default=0.86, ge=0.0, le=1.0)
+    sam2_stability_threshold: float = Field(default=0.90, ge=0.0, le=1.0)
+    sam2_minimum_area: int = Field(default=64, ge=1, le=65536)
+    sam2_maximum_masks: int = Field(default=512, ge=16, le=2048)
+    brush_size: int = Field(default=24, ge=1, le=256)
     last_project_directory: str = ""
 
 

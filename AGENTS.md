@@ -34,6 +34,7 @@ python -m pip install -e ".[ocr]"       # 可选 OCR 运行库
 python -m uisep                          # 从源码启动
 python -m ruff check src tests           # 代码规范检查
 python -m pytest -q                      # 完整自动化测试
+powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1 -Clean #打包
 .\scripts\build_portable.ps1 -SkipRuntimeFetch -Clean
 ```
 

@@ -4,9 +4,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
+from typing import Literal
 from uuid import uuid4
 
 import httpx
+import numpy as np
 from PIL import Image, ImageChops
 
 from uisep.config import AppSettings
@@ -19,16 +21,27 @@ from uisep.core.image_ops import (
     rectangular_mask,
 )
 from uisep.core.layering import infer_hierarchy, mark_mask_conflicts
-from uisep.core.proposals import ComponentProposal, detect_ui_candidates, merge_proposals
+from uisep.core.proposals import (
+    ComponentProposal,
+    classify_ui_bounds,
+    detect_ui_candidates,
+    detect_ui_candidates_dense,
+    merge_proposals,
+)
 from uisep.domain.models import Bounds, Confidence, LayerKind, ModelProfile
 from uisep.domain.project import ProjectStore
 from uisep.services.comfyui import ComfyUIBackend
 from uisep.services.llama_runtime import LlamaRuntimeManager
 from uisep.services.model_registry import MODEL_SPECS, ModelRegistry
 from uisep.services.ocr import OCRReport, OCRService
+from uisep.services.sam2_automatic import (
+    Sam2AutomaticMaskService,
+    Sam2AutomaticOptions,
+)
 from uisep.services.workflows import birefnet_workflow, qwen_layered_workflow, sam31_workflow
 
 Progress = Callable[[str, float | None], None]
+CandidateMode = Literal["quick", "exhaustive", "hybrid"]
 
 
 @dataclass(slots=True)
@@ -38,12 +51,20 @@ class AnalysisOptions:
     use_layered: bool = True
     use_sam: bool = True
     use_birefnet: bool = True
+    candidate_mode: CandidateMode = "hybrid"
     max_components: int = 64
     sam_threshold: float = 0.5
     sam_refine_iterations: int = 2
     layered_resolution: int = 1024
     layered_layers: int = 8
     layered_steps: int = 50
+    sam2_points_per_crop: int = 32
+    sam2_points_per_batch: int = 64
+    sam2_crop_layers: int = 1
+    sam2_pred_iou_threshold: float = 0.86
+    sam2_stability_threshold: float = 0.90
+    sam2_minimum_area: int = 64
+    sam2_maximum_masks: int = 512
 
 
 @dataclass(slots=True)
@@ -54,6 +75,7 @@ class AnalysisResult:
     conflicts: int = 0
     warnings: list[str] = field(default_factory=list)
     used_models: list[str] = field(default_factory=list)
+    candidate_mode: CandidateMode = "hybrid"
 
 
 @dataclass(slots=True)
@@ -61,6 +83,12 @@ class _LayeredProposal:
     rgba: Image.Image
     alpha: Image.Image
     bounds: Bounds
+
+
+@dataclass(slots=True)
+class _AutomaticProposal:
+    proposal: ComponentProposal
+    mask: Image.Image
 
 
 class AnalysisPipeline:
@@ -72,6 +100,7 @@ class AnalysisPipeline:
         comfy: ComfyUIBackend | None = None,
         llama: LlamaRuntimeManager | None = None,
         ocr: OCRService | None = None,
+        sam2: Sam2AutomaticMaskService | None = None,
     ) -> None:
         self.settings = settings
         self.registry = registry or ModelRegistry(Path(settings.model_root))
@@ -85,8 +114,13 @@ class AnalysisPipeline:
         self._owns_comfy = comfy is None
         self.llama = llama or LlamaRuntimeManager()
         self.ocr = ocr or OCRService(Path(settings.model_root) / "ocr")
+        self.sam2 = sam2 or Sam2AutomaticMaskService(
+            Path(settings.comfy_root),
+            timeout=float(settings.analysis_timeout_seconds),
+        )
 
     def close(self) -> None:
+        self.sam2.cancel()
         self.llama.stop()
         if self._owns_comfy:
             self.comfy.close()
@@ -128,9 +162,19 @@ class AnalysisPipeline:
         progress: Progress | None = None,
         cancel: Event | None = None,
     ) -> AnalysisResult:
-        options = options or AnalysisOptions(max_components=self.settings.max_auto_components)
+        options = options or AnalysisOptions(
+            candidate_mode=self.settings.analysis_candidate_mode,
+            max_components=self.settings.max_auto_components,
+            sam2_points_per_crop=self.settings.sam2_points_per_crop,
+            sam2_points_per_batch=self.settings.sam2_points_per_batch,
+            sam2_crop_layers=self.settings.sam2_crop_layers,
+            sam2_pred_iou_threshold=self.settings.sam2_pred_iou_threshold,
+            sam2_stability_threshold=self.settings.sam2_stability_threshold,
+            sam2_minimum_area=self.settings.sam2_minimum_area,
+            sam2_maximum_masks=self.settings.sam2_maximum_masks,
+        )
         task = store.start_task("automatic-separation", "正在识别 UI 结构")
-        result = AnalysisResult()
+        result = AnalysisResult(candidate_mode=options.candidate_mode)
         try:
             self.registry.scan()
             self._check_cancel(cancel)
@@ -146,11 +190,37 @@ class AnalysisPipeline:
                 result.ocr_count = len(ocr_report.texts)
 
             self._check_cancel(cancel)
-            heuristic = detect_ui_candidates(source, max_components=options.max_components)
+            heuristic: list[ComponentProposal] = []
+            dense: list[ComponentProposal] = []
+            if options.candidate_mode in {"quick", "hybrid"}:
+                heuristic = detect_ui_candidates(source, max_components=options.max_components)
             vlm: list[ComponentProposal] = []
             if options.use_vlm:
                 vlm = self._vlm_proposals(store, progress, result)
-            proposals = merge_proposals(vlm, heuristic) if vlm else heuristic
+            automatic: list[_AutomaticProposal] = []
+            if options.candidate_mode in {"exhaustive", "hybrid"}:
+                self._check_cancel(cancel)
+                automatic = self._run_sam2_automatic(
+                    store,
+                    options,
+                    progress,
+                    cancel,
+                    result,
+                )
+                if not automatic:
+                    self._notify(progress, "SAM2.1 不可用，回退全图结构扫描", 0.34)
+                    scan_limit = min(768, max(options.max_components * 3, options.max_components))
+                    dense = detect_ui_candidates_dense(source, max_components=scan_limit)
+            exhaustive = [item.proposal for item in automatic] if automatic else dense
+            proposals = self._candidate_proposals(
+                options.candidate_mode,
+                vlm=vlm,
+                heuristic=heuristic,
+                dense=exhaustive,
+            )
+            if not proposals and options.candidate_mode != "quick":
+                result.warnings.append("全量扫描未找到候选，已回退快速本地检测")
+                proposals = detect_ui_candidates(source, max_components=options.max_components)
             for text in ocr_report.texts:
                 proposals.append(
                     ComponentProposal(
@@ -160,7 +230,7 @@ class AnalysisPipeline:
                         confidence=text.confidence,
                         prompt=f"UI text {text.text}",
                         text=text.text,
-                        metadata={"ocr": text},
+                        metadata={"ocr": text, "source": "ocr"},
                     )
                 )
 
@@ -184,8 +254,18 @@ class AnalysisPipeline:
                 foreground_prior = self._run_birefnet(store, progress, cancel, result)
 
             self._check_cancel(cancel)
+            masks = self._segment(
+                store,
+                source,
+                proposals,
+                automatic,
+                options,
+                progress,
+                cancel,
+                result,
+            )
+            proposals, masks = self._deduplicate_segmented(proposals, masks, options.max_components)
             result.proposal_count = len(proposals)
-            masks = self._segment(store, source, proposals, options, progress, cancel, result)
             created_masks: dict[str, Image.Image] = {}
             name_to_id: dict[str, str] = {}
             self._notify(progress, "融合 Alpha 并建立图层", 0.72)
@@ -204,7 +284,10 @@ class AnalysisPipeline:
                     continue
                 confidence = Confidence(
                     semantic=max(0.0, min(1.0, proposal.confidence)),
-                    mask=0.88 if "SAM 3.1" in result.used_models else 0.48,
+                    mask=max(
+                        0.0,
+                        min(1.0, float(proposal.metadata.get("mask_score", 0.48))),
+                    ),
                     alpha=0.82 if matching else 0.62,
                     order=0.65,
                 )
@@ -314,6 +397,7 @@ class AnalysisPipeline:
                         parent_hint=item.get("parent"),
                         z_hint=int(item.get("z", 0)),
                         prompt=str(item.get("prompt") or item.get("name") or kind.value),
+                        metadata={"source": "qwen3-vl"},
                     )
                 )
             return proposals
@@ -322,6 +406,195 @@ class AnalysisPipeline:
             return []
         finally:
             self.llama.stop()
+
+    def _run_sam2_automatic(
+        self,
+        store: ProjectStore,
+        options: AnalysisOptions,
+        progress: Progress | None,
+        cancel: Event | None,
+        result: AnalysisResult,
+    ) -> list[_AutomaticProposal]:
+        checkpoint = self.registry.get("sam2_automatic")
+        if checkpoint is None:
+            result.warnings.append(
+                "缺少 SAM 2.1 Hiera Large，全量模式已回退本地图像扫描；"
+                "可在“设置与模型 → 模型管理”中下载"
+            )
+            return []
+
+        self._notify(progress, "准备 SAM2.1 官方自动掩码生成", 0.18)
+
+        def mapped_progress(message: str, value: float | None) -> None:
+            mapped = None if value is None else 0.18 + 0.20 * max(0.0, min(1.0, value))
+            self._notify(progress, message, mapped)
+
+        try:
+            masks = self.sam2.generate(
+                checkpoint,
+                store.main_source_path,
+                store.root / "cache" / f"sam2-auto-{uuid4().hex}",
+                options=Sam2AutomaticOptions(
+                    points_per_crop=options.sam2_points_per_crop,
+                    points_per_batch=options.sam2_points_per_batch,
+                    crop_layers=options.sam2_crop_layers,
+                    pred_iou_threshold=options.sam2_pred_iou_threshold,
+                    stability_threshold=options.sam2_stability_threshold,
+                    minimum_area=options.sam2_minimum_area,
+                    maximum_masks=options.sam2_maximum_masks,
+                ),
+                progress=mapped_progress,
+                cancel=cancel,
+            )
+        except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+            if str(error) == "任务已取消":
+                raise
+            result.warnings.append(f"SAM2.1 自动掩码失败，已回退本地图像扫描：{error}")
+            return []
+
+        proposals: list[_AutomaticProposal] = []
+        for index, candidate in enumerate(masks, start=1):
+            proposal = ComponentProposal(
+                name=f"SAM2 区域 {index}",
+                kind=classify_ui_bounds(
+                    candidate.bounds,
+                    store.manifest.canvas.width,
+                    store.manifest.canvas.height,
+                ),
+                bounds=candidate.bounds,
+                confidence=max(0.45, candidate.score),
+                z_hint=index,
+                prompt="visible game UI element",
+                metadata={
+                    "source": "sam2.1-automatic",
+                    "mask_model": "sam2.1",
+                    "mask_score": candidate.score,
+                    "mask_area": candidate.area,
+                },
+            )
+            proposals.append(_AutomaticProposal(proposal=proposal, mask=candidate.mask))
+        if proposals:
+            result.used_models.append("SAM 2.1 Hiera Large Automatic Mask Generator")
+        else:
+            result.warnings.append("SAM2.1 没有生成通过阈值的掩码，已回退本地图像扫描")
+        return proposals
+
+    @staticmethod
+    def _bounds_match_score(first: Bounds, second: Bounds) -> float:
+        left = max(first.x, second.x)
+        top = max(first.y, second.y)
+        right = min(first.right, second.right)
+        bottom = min(first.bottom, second.bottom)
+        intersection = max(0, right - left) * max(0, bottom - top)
+        if not intersection:
+            return 0.0
+        first_area = first.width * first.height
+        second_area = second.width * second.height
+        containment = intersection / max(1, min(first_area, second_area))
+        return max(bbox_iou(first, second), containment * 0.8)
+
+    @classmethod
+    def _label_exhaustive_proposals(
+        cls,
+        proposals: list[ComponentProposal],
+        semantics: list[ComponentProposal],
+    ) -> list[ComponentProposal]:
+        labelled = list(proposals)
+        claimed: set[int] = set()
+        for semantic in sorted(semantics, key=lambda item: item.confidence, reverse=True):
+            ranked = sorted(
+                (
+                    (cls._bounds_match_score(semantic.bounds, proposal.bounds), index)
+                    for index, proposal in enumerate(labelled)
+                    if index not in claimed
+                ),
+                reverse=True,
+            )
+            if not ranked or ranked[0][0] < 0.45:
+                continue
+            _, index = ranked[0]
+            target = labelled[index]
+            target.name = semantic.name
+            target.kind = semantic.kind
+            target.confidence = max(target.confidence, semantic.confidence)
+            target.parent_hint = semantic.parent_hint
+            target.z_hint = semantic.z_hint
+            target.prompt = semantic.prompt
+            target.metadata["semantic_source"] = "qwen3-vl"
+            claimed.add(index)
+        return labelled
+
+    @staticmethod
+    def _candidate_proposals(
+        mode: CandidateMode,
+        *,
+        vlm: list[ComponentProposal],
+        heuristic: list[ComponentProposal],
+        dense: list[ComponentProposal],
+    ) -> list[ComponentProposal]:
+        if mode == "quick":
+            return (
+                merge_proposals(vlm, heuristic, preserve_primary=True)
+                if vlm
+                else list(heuristic)
+            )
+        if mode == "exhaustive":
+            return AnalysisPipeline._label_exhaustive_proposals(dense, vlm)
+
+        proposals = (
+            merge_proposals(vlm, heuristic, preserve_primary=True)
+            if vlm
+            else list(heuristic)
+        )
+        return merge_proposals(
+            proposals,
+            dense,
+            iou_threshold=0.55,
+            preserve_primary=True,
+        )
+
+    @staticmethod
+    def _deduplicate_segmented(
+        proposals: list[ComponentProposal],
+        masks: list[Image.Image],
+        limit: int,
+    ) -> tuple[list[ComponentProposal], list[Image.Image]]:
+        if not proposals or not masks:
+            return [], []
+
+        width, height = masks[0].size
+        scale = min(1.0, 256.0 / max(width, height))
+        preview_size = (max(1, round(width * scale)), max(1, round(height * scale)))
+        accepted: list[tuple[int, ComponentProposal, Image.Image, np.ndarray, int]] = []
+        for index, (proposal, mask) in enumerate(zip(proposals, masks, strict=False)):
+            preview = np.asarray(
+                mask.convert("L").resize(preview_size, Image.Resampling.NEAREST)
+            ) > 127
+            pixels = int(preview.sum())
+            if pixels == 0:
+                continue
+            duplicate = False
+            for _, previous_proposal, _, previous, previous_pixels in accepted:
+                if bbox_iou(proposal.bounds, previous_proposal.bounds) < 0.35:
+                    continue
+                intersection = int(np.logical_and(preview, previous).sum())
+                if not intersection:
+                    continue
+                union = pixels + previous_pixels - intersection
+                if intersection / max(1, union) >= 0.86:
+                    duplicate = True
+                    break
+            if duplicate:
+                continue
+            accepted.append((index, proposal, mask, preview, pixels))
+            if len(accepted) >= limit:
+                break
+
+        accepted.sort(key=lambda item: item[0])
+        return (
+            [item[1] for item in accepted],
+            [item[2] for item in accepted],
+        )
 
     def _run_layered(
         self,
@@ -442,6 +715,7 @@ class AnalysisPipeline:
                     confidence=0.68,
                     prompt="independent game UI element",
                     z_hint=len(merged),
+                    metadata={"source": "qwen-layered"},
                 )
             )
             if len(merged) >= limit:
@@ -460,49 +734,120 @@ class AnalysisPipeline:
         store: ProjectStore,
         source: Image.Image,
         proposals: list[ComponentProposal],
+        automatic: list[_AutomaticProposal],
         options: AnalysisOptions,
         progress: Progress | None,
         cancel: Event | None,
         result: AnalysisResult,
     ) -> list[Image.Image]:
         checkpoint = self.registry.get("sam31")
-        if options.use_sam and checkpoint and self._ensure_comfy() and proposals:
+        masks: list[Image.Image | None] = [None] * len(proposals)
+        for index, proposal in enumerate(proposals):
+            if proposal.kind == LayerKind.TEXT:
+                masks[index] = rectangular_mask(source.size, proposal.bounds, 1)
+                proposal.metadata["mask_model"] = "ocr-box"
+                proposal.metadata["mask_score"] = proposal.confidence
+
+        claimed_automatic: set[int] = set()
+        for proposal_index, proposal in enumerate(proposals):
+            if masks[proposal_index] is not None:
+                continue
+            ranked = sorted(
+                (
+                    (self._bounds_match_score(proposal.bounds, item.proposal.bounds), index)
+                    for index, item in enumerate(automatic)
+                    if index not in claimed_automatic
+                ),
+                reverse=True,
+            )
+            if not ranked or ranked[0][0] < 0.45:
+                continue
+            _, automatic_index = ranked[0]
+            item = automatic[automatic_index]
+            masks[proposal_index] = item.mask.copy()
+            proposal.metadata["mask_model"] = "sam2.1"
+            proposal.metadata["mask_score"] = item.proposal.metadata.get(
+                "mask_score",
+                item.proposal.confidence,
+            )
+            claimed_automatic.add(automatic_index)
+
+        sam_indices = [
+            index
+            for index, proposal in enumerate(proposals)
+            if proposal.kind != LayerKind.TEXT and masks[index] is None
+        ]
+        if options.use_sam and checkpoint and self._ensure_comfy() and sam_indices:
+            completed = 0
+            batch_size = 24
             try:
-                self._notify(progress, "SAM 3.1 正在精确分割组件", 0.56)
                 uploaded = self.comfy.upload_image(store.main_source_path)
-                workflow = sam31_workflow(
-                    uploaded,
-                    self._comfy_name("sam31", checkpoint),
-                    [proposal.bounds.model_dump() for proposal in proposals],
-                    threshold=options.sam_threshold,
-                    refine_iterations=options.sam_refine_iterations,
-                )
-                outputs = self.comfy.run(
-                    workflow,
-                    store.root / "cache" / f"sam-{uuid4().hex}",
-                    progress=progress,
-                    cancel=cancel,
-                )
-                masks = []
-                for output in outputs:
-                    with Image.open(output) as opened:
-                        masks.append(opened.convert("L").resize(source.size, Image.Resampling.BILINEAR))
-                if masks:
+
+                def progress_for(offset: int, length: int) -> Progress:
+                    def callback(message: str, value: float | None) -> None:
+                        mapped = None
+                        if value is not None:
+                            mapped = 0.54 + 0.16 * (
+                                offset + float(value) * length
+                            ) / max(1, len(sam_indices))
+                        self._notify(progress, message, mapped)
+
+                    return callback
+
+                for start in range(0, len(sam_indices), batch_size):
+                    self._check_cancel(cancel)
+                    batch_indices = sam_indices[start : start + batch_size]
+                    batch_number = start // batch_size + 1
+                    batch_count = (len(sam_indices) + batch_size - 1) // batch_size
+                    self._notify(
+                        progress,
+                        f"SAM 3.1 全图候选精确分割 {batch_number}/{batch_count}",
+                        0.54 + 0.16 * completed / max(1, len(sam_indices)),
+                    )
+                    workflow = sam31_workflow(
+                        uploaded,
+                        self._comfy_name("sam31", checkpoint),
+                        [proposals[index].bounds.model_dump() for index in batch_indices],
+                        threshold=options.sam_threshold,
+                        refine_iterations=options.sam_refine_iterations,
+                    )
+
+                    outputs = self.comfy.run(
+                        workflow,
+                        store.root / "cache" / f"sam-{uuid4().hex}",
+                        progress=progress_for(completed, len(batch_indices)),
+                        cancel=cancel,
+                    )
+                    for proposal_index, output in zip(batch_indices, outputs, strict=False):
+                        with Image.open(output) as opened:
+                            masks[proposal_index] = opened.convert("L").resize(
+                                source.size,
+                                Image.Resampling.BILINEAR,
+                            )
+                        proposals[proposal_index].metadata["mask_model"] = "sam3.1"
+                        proposals[proposal_index].metadata["mask_score"] = 0.88
+                    completed += len(batch_indices)
+                if any(masks[index] is not None for index in sam_indices):
                     result.used_models.append("SAM 3.1")
-                    while len(masks) < len(proposals):
-                        masks.append(grabcut_mask(source, proposals[len(masks)].bounds))
-                    return masks[: len(proposals)]
             except (OSError, RuntimeError, TimeoutError, httpx.HTTPError) as error:
-                result.warnings.append(f"SAM 3.1 分割失败，已回退本地 GrabCut：{error}")
+                result.warnings.append(f"SAM 3.1 分割未全部完成，缺失候选已回退本地 GrabCut：{error}")
             finally:
                 self.comfy.free()
-        self._notify(progress, "使用本地分割生成可编辑候选", 0.58)
-        return [
-            rectangular_mask(source.size, proposal.bounds, 1)
-            if proposal.kind == LayerKind.TEXT
-            else grabcut_mask(source, proposal.bounds)
-            for proposal in proposals
-        ]
+        elif options.use_sam and sam_indices:
+            if not checkpoint:
+                result.warnings.append("缺少 SAM 3.1 checkpoint，全量候选已使用本地 GrabCut")
+            else:
+                result.warnings.append("ComfyUI 不可用，全量候选已使用本地 GrabCut")
+
+        missing = [index for index, mask in enumerate(masks) if mask is None]
+        if missing:
+            self._notify(progress, "使用本地分割补齐候选", 0.70)
+            for index in missing:
+                self._check_cancel(cancel)
+                masks[index] = grabcut_mask(source, proposals[index].bounds)
+                proposals[index].metadata["mask_model"] = "grabcut"
+                proposals[index].metadata["mask_score"] = 0.48
+        return [mask for mask in masks if mask is not None]
 
     def refine_layer_mask(
         self,
