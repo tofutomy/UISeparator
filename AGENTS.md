@@ -9,9 +9,10 @@
 ```mermaid
 flowchart TD
     A["导入效果图与参考图<br/>Pillow：sRGB 8-bit<br/>OpenCV：特征配准/单应性"] --> B["结构识别<br/>PP-OCRv6：中英文文字<br/>Qwen3-VL：组件、层级、遮挡"]
-    B --> C["RGBA 分层提案<br/>Qwen-Image-Layered FP8 mixed<br/>ComfyUI API 工作流"]
-    C --> D["精确分割<br/>SAM 3.1：框/正负点提示<br/>BiRefNet：前景先验"]
-    D --> E["Alpha 精修与图层推断<br/>Trimap + Closed-form Matting<br/>IoU、包含关系、Z 顺序"]
+    A --> C["可见区域全量掩码<br/>SAM 2.1：密集点、多裁剪"]
+    B --> D["粗拆候选融合<br/>语义框、OCR、SAM2 掩码"]
+    C --> D
+    D --> E["补充分割与 Alpha 精修<br/>SAM 3.1、BiRefNet、Matting"]
     E --> F["人工精修<br/>PySide6 QGraphicsView<br/>OpenGL 画布、非破坏性掩码"]
     F --> G{"是否需要补全"}
     G -->|背景| H["Qwen-Image-2512 FP8<br/>InstantX Inpainting ControlNet"]
@@ -22,7 +23,9 @@ flowchart TD
     J --> K["导出<br/>PhotoshopAPI：分层 PSD<br/>透明 PNG、布局 JSON、报告"]
 ```
 
-所有 ComfyUI 调用通过 `ComfyUIBackend` 统一提交、监听、取消和释放显存。Qwen3-VL 仅使用项目内置 llama-server；模型分析结束后应立即释放显存。
+初版自动拆分只粗略拆分当前可见元素，不推断真实原始分层或隐藏内容。Qwen-Image-Layered
+保留为实验代码，默认自动拆分不得调用。所有 ComfyUI 调用通过 `ComfyUIBackend` 统一提交、
+监听、取消和释放显存。Qwen3-VL 仅使用项目内置 llama-server；模型分析结束后应立即释放显存。
 
 ## 开发、测试与构建命令
 

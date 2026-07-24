@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from uisep.services.llama_runtime import LlamaRuntimeManager
+from uisep.services.llama_runtime import LAYER_CONTENT_SCHEMA, LlamaRuntimeManager
 from uisep.services.model_registry import ModelRegistry
 
 
@@ -50,3 +50,45 @@ def test_runtime_self_check_uses_per_file_hashes(tmp_path: Path) -> None:
     status = manager.validate()
     assert not status.available
     assert any("校验失败" in problem for problem in status.problems)
+
+
+def test_layer_content_request_uses_strict_single_layer_schema(
+    tmp_path: Path, monkeypatch
+) -> None:
+    image = tmp_path / "layer.png"
+    image.write_bytes(b"png")
+    manager = LlamaRuntimeManager(tmp_path)
+    manager.process = type("Process", (), {"poll": lambda self: None})()
+    manager.base_url = "http://127.0.0.1:1234"
+    manager.api_key = "test"
+    captured = {}
+
+    class Response:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"name":"Start Button","kind":"control","confidence":0.92}'
+                        }
+                    }
+                ]
+            }
+
+    def post(_url, **kwargs):
+        captured.update(kwargs["json"])
+        return Response()
+
+    monkeypatch.setattr("uisep.services.llama_runtime.httpx.post", post)
+
+    result = manager.analyze_layer(image)
+    manager.process = None
+
+    assert result["name"] == "Start Button"
+    assert "English layer name" in captured["messages"][0]["content"][0]["text"]
+    assert "ASCII characters only" in captured["messages"][0]["content"][0]["text"]
+    assert captured["response_format"]["json_schema"]["schema"] == LAYER_CONTENT_SCHEMA
+    assert captured["max_tokens"] == 256

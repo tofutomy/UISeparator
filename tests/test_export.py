@@ -8,6 +8,7 @@ from tests.helpers import make_ui
 from uisep.domain.models import Bounds, LayerKind
 from uisep.domain.project import ProjectStore
 from uisep.exporting.exporter import ProjectExporter
+from uisep.exporting.layer_png import export_layer_png
 
 
 def test_export_contract_and_readable_psd(tmp_path: Path) -> None:
@@ -39,3 +40,19 @@ def test_export_contract_and_readable_psd(tmp_path: Path) -> None:
         assert abs(icon.left - 28) <= 1
         assert abs(icon.top - 34) <= 1
     assert result.assets
+
+
+def test_export_selected_layer_png_uses_tight_alpha_bounds(tmp_path: Path) -> None:
+    store = ProjectStore.create(tmp_path / "single.uisep", make_ui(tmp_path / "source.png"))
+    padded = Image.new("RGBA", (80, 60), (0, 0, 0, 0))
+    ImageDraw.Draw(padded).rectangle((10, 8, 39, 27), fill=(74, 188, 255, 220))
+    layer = store.add_layer_from_rgba(padded, "带 空边", LayerKind.ICON)
+    destination = tmp_path / "selected.png"
+
+    size = export_layer_png(store, layer, destination)
+
+    with Image.open(destination) as opened:
+        exported = opened.convert("RGBA")
+    assert size == (30, 20)
+    assert exported.size == (30, 20)
+    assert exported.getchannel("A").getbbox() == (0, 0, 30, 20)

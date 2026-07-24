@@ -2,7 +2,7 @@
 
 UI Separator 是一个面向游戏美术的 Windows 桌面工具。它把扁平 UI 效果图保存为可编辑的
 `.uisep` 工程，并提供图层、透明掩码、OCR 文本、SAM 2.1 全量分割、SAM 3.1 提示精修、
-Qwen 分层/补全、PSD 及游戏布局 JSON 导出。
+Qwen 背景/元素补全、PSD 及游戏布局 JSON 导出。
 
 ## 使用说明
 
@@ -15,8 +15,8 @@ Qwen 分层/补全、PSD 及游戏布局 JSON 导出。
 - 图层树、显隐、锁定、顺序、透明度、混合模式和九宫格元数据。
 - 全量和混合模式使用官方 `facebook/sam2.1-hiera-large` 密集点与多裁剪自动掩码；不依赖
   ComfyUI 自定义节点，SAM 3.1 只补充分割未匹配候选并负责框/正负点修正。
-- 无模型时自动回退本地图像算法；模型齐全后启用 Qwen3-VL、SAM 2.1、SAM 3.1、
-  Qwen-Image-Layered 和 Qwen inpainting。
+- 无模型时自动回退本地图像算法；模型齐全后使用 Qwen3-VL、SAM 2.1 和 SAM 3.1 完成
+  当前可见元素的粗拆。Qwen-Image-Layered 保留为实验能力，默认自动拆分不调用。
 - 自动连接或启动本地 ComfyUI，也可连接远程 ComfyUI。
 - 项目内置 `llama-server` 运行时，用户无需配置外部可执行文件。
 - 导出透明 PNG、`ui-layout.json`、质量报告和分层 PSD；PhotoshopAPI 可用时输出真实文字层。

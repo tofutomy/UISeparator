@@ -78,8 +78,16 @@ def grabcut_mask(image: Image.Image, bounds: Bounds, iterations: int = 3) -> Ima
     return Image.fromarray(binary, mode="L")
 
 
-def refine_mask(mask: Image.Image, expand: int = 0, feather: float = 1.0) -> Image.Image:
-    data = np.asarray(mask.convert("L"))
+def refine_mask(
+    mask: Image.Image,
+    expand: int = 0,
+    feather: float = 1.0,
+    alpha_cutoff: float = 0.0,
+) -> Image.Image:
+    data = np.array(mask.convert("L"), copy=True)
+    cutoff = int(np.ceil(max(0.0, min(1.0, alpha_cutoff)) * 255.0))
+    if cutoff:
+        data[data < cutoff] = 0
     if expand:
         radius = max(1, abs(expand))
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (radius * 2 + 1, radius * 2 + 1))
@@ -89,6 +97,41 @@ def refine_mask(mask: Image.Image, expand: int = 0, feather: float = 1.0) -> Ima
     if feather > 0:
         result = result.filter(ImageFilter.GaussianBlur(float(feather)))
     return result
+
+
+def color_crop_mask(
+    mask: Image.Image,
+    source: Image.Image,
+    point: tuple[int, int],
+    tolerance: int = 0,
+    *,
+    connected: bool = True,
+) -> Image.Image:
+    """Remove mask pixels whose source RGB matches the sampled point.
+
+    Tolerance is the maximum absolute difference allowed in every RGB channel;
+    source and mask alpha values do not participate in colour matching. Connected
+    mode removes only the eight-connected matching component containing the
+    sampled point; non-connected mode removes every matching pixel.
+    """
+
+    size = mask.size
+    alpha = np.asarray(mask.convert("L"), dtype=np.uint8)
+    rgb = np.asarray(source.convert("RGB").resize(size), dtype=np.int16)
+    x = max(0, min(int(point[0]), size[0] - 1))
+    y = max(0, min(int(point[1]), size[1] - 1))
+    target = rgb[y, x]
+    limit = max(0, min(255, int(tolerance)))
+    matches = (np.max(np.abs(rgb - target), axis=2) <= limit) & (alpha > 0)
+
+    if connected:
+        if not matches[y, x]:
+            return mask.convert("L").copy()
+        _, labels = cv2.connectedComponents(matches.astype(np.uint8), connectivity=8)
+        matches = labels == labels[y, x]
+
+    cropped = np.where(matches, 0, alpha).astype(np.uint8)
+    return Image.fromarray(cropped, mode="L")
 
 
 def fuse_alpha_masks(
@@ -158,11 +201,19 @@ def create_rgba_from_mask(
     mask = mask.convert("L")
     if mask.size != source.size:
         mask = mask.resize(source.size, Image.Resampling.BILINEAR)
-    bounds = mask_bounds(mask)
+    source_alpha = np.asarray(source.getchannel("A"), dtype=np.uint8)
+    mask_alpha = np.asarray(mask, dtype=np.uint8)
+    output_alpha = np.where(
+        source_alpha < 255,
+        np.where(mask_alpha > 0, source_alpha, 0),
+        mask_alpha,
+    ).astype(np.uint8)
+    alpha = Image.fromarray(output_alpha, mode="L")
+    bounds = mask_bounds(alpha)
     if bounds is None:
         return None
     rgba = source.copy()
-    rgba.putalpha(mask)
+    rgba.putalpha(alpha)
     crop = rgba.crop((bounds.x, bounds.y, bounds.right, bounds.bottom))
     return crop, bounds
 
@@ -186,10 +237,19 @@ def _blend(base: np.ndarray, overlay: np.ndarray, mode: str, opacity: float) -> 
     return np.concatenate((out_rgb, out_alpha), axis=-1)
 
 
-def compose_project(root: Path, manifest: ProjectManifest, *, include_background: bool = True) -> Image.Image:
+def compose_project(
+    root: Path,
+    manifest: ProjectManifest,
+    *,
+    include_background: bool = True,
+    included_layer_ids: set[str] | None = None,
+    respect_visibility: bool = True,
+) -> Image.Image:
     canvas = np.zeros((manifest.canvas.height, manifest.canvas.width, 4), dtype=np.float32)
     for layer in manifest.ordered_layers():
-        if not layer.visible or layer.kind == "group" or not layer.rgba_asset:
+        if included_layer_ids is not None and layer.id not in included_layer_ids:
+            continue
+        if (respect_visibility and not layer.visible) or layer.kind == "group" or not layer.rgba_asset:
             continue
         if not include_background and layer.kind == "background":
             continue

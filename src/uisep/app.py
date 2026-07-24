@@ -69,6 +69,11 @@ def main() -> int:
     app.setPalette(_palette())
     app.setStyleSheet(
         "QToolBar { spacing: 5px; padding: 4px; }"
+        "QToolBar QLabel { padding-left: 5px; color: #aeb8ca; }"
+        "QToolButton { padding: 4px 7px; }"
+        "QToolButton:checked {"
+        " background: #267fb5; border: 1px solid #65c2f2; border-radius: 3px;"
+        "}"
         "QDockWidget::title { padding: 6px; }"
         "QPushButton { padding: 5px 10px; }"
         "QTreeWidget, QListWidget { border: 1px solid #333a49; }"

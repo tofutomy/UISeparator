@@ -42,16 +42,32 @@ from uisep.services.workflows import birefnet_workflow, qwen_layered_workflow, s
 
 Progress = Callable[[str, float | None], None]
 CandidateMode = Literal["quick", "exhaustive", "hybrid"]
+ENGLISH_LAYER_NAMES = {
+    LayerKind.BACKGROUND: "Background",
+    LayerKind.PANEL: "Panel",
+    LayerKind.CONTROL: "Control",
+    LayerKind.ICON: "Icon",
+    LayerKind.PROGRESS: "Progress Bar",
+    LayerKind.BADGE: "Badge",
+    LayerKind.DECORATION: "Decoration",
+    LayerKind.TEXT: "Text",
+    LayerKind.EFFECT: "Effect",
+    LayerKind.GROUP: "Layer Group",
+    LayerKind.UNKNOWN: "Element",
+}
 
 
 @dataclass(slots=True)
 class AnalysisOptions:
     use_ocr: bool = True
     use_vlm: bool = True
-    use_layered: bool = True
+    # The first release only performs a coarse split of visible elements.
+    # Generative layered decomposition remains available for experiments but
+    # must never run as part of the default automatic separation path.
+    use_layered: bool = False
     use_sam: bool = True
     use_birefnet: bool = True
-    candidate_mode: CandidateMode = "hybrid"
+    candidate_mode: CandidateMode = "quick"
     max_components: int = 64
     sam_threshold: float = 0.5
     sam_refine_iterations: int = 2
@@ -75,7 +91,16 @@ class AnalysisResult:
     conflicts: int = 0
     warnings: list[str] = field(default_factory=list)
     used_models: list[str] = field(default_factory=list)
-    candidate_mode: CandidateMode = "hybrid"
+    candidate_mode: CandidateMode = "quick"
+
+
+@dataclass(slots=True)
+class LayerRecognitionResult:
+    name: str
+    kind: LayerKind
+    confidence: float
+    source: str
+    warning: str = ""
 
 
 @dataclass(slots=True)
@@ -124,6 +149,101 @@ class AnalysisPipeline:
         self.llama.stop()
         if self._owns_comfy:
             self.comfy.close()
+
+    def recognize_layer(
+        self,
+        store: ProjectStore,
+        layer_id: str,
+        *,
+        progress: Progress | None = None,
+        cancel: Event | None = None,
+    ) -> LayerRecognitionResult:
+        layer = store.manifest.layer(layer_id)
+        if not layer.rgba_asset:
+            raise ValueError("图层没有可识别的图像内容")
+        image_path = store.absolute(layer.rgba_asset)
+        warnings: list[str] = []
+        self.registry.scan()
+        self._check_cancel(cancel)
+        model = self.registry.get("qwen3_vl_model")
+        mmproj = self.registry.get("qwen3_vl_mmproj")
+        if model and mmproj:
+            status = self.llama.validate()
+            if status.available:
+                try:
+                    self._notify(progress, "启动 Qwen3-VL 识别图层内容", 0.15)
+                    self.llama.start(model, mmproj)
+                    self._check_cancel(cancel)
+                    payload = self.llama.analyze_layer(
+                        image_path,
+                        timeout=float(self.settings.analysis_timeout_seconds),
+                    )
+                    self._check_cancel(cancel)
+                    try:
+                        kind = LayerKind(str(payload.get("kind", "unknown")))
+                    except ValueError:
+                        kind = LayerKind.UNKNOWN
+                    name = self._english_layer_name(str(payload.get("name", "")), kind)
+                    if name:
+                        return LayerRecognitionResult(
+                            name=name,
+                            kind=kind,
+                            confidence=max(0.0, min(1.0, float(payload.get("confidence", 0.65)))),
+                            source="Qwen3-VL",
+                        )
+                    warnings.append("Qwen3-VL 未返回有效名称")
+                except (OSError, RuntimeError, TimeoutError, ValueError, KeyError, httpx.HTTPError) as error:
+                    if str(error) == "任务已取消":
+                        raise
+                    warnings.append(f"Qwen3-VL 识别失败：{error}")
+                finally:
+                    self.llama.stop()
+            else:
+                warnings.append("内置 llama-server 自检未通过")
+        else:
+            warnings.append("缺少 Qwen3-VL GGUF/mmproj")
+
+        self._check_cancel(cancel)
+        self._notify(progress, "尝试识别图层中的文字", 0.65)
+        ocr_report = self.ocr.recognize(image_path)
+        self._check_cancel(cancel)
+        warnings.extend(ocr_report.warnings)
+        texts = [self._clean_layer_name(text.text) for text in ocr_report.texts]
+        texts = [text for text in texts if text and text.isascii()]
+        if ocr_report.texts:
+            name = " ".join(dict.fromkeys(texts))[:48].strip() or ENGLISH_LAYER_NAMES[LayerKind.TEXT]
+            confidence = max(text.confidence for text in ocr_report.texts)
+            return LayerRecognitionResult(
+                name=name,
+                kind=LayerKind.TEXT,
+                confidence=max(0.0, min(1.0, confidence)),
+                source=ocr_report.engine or "OCR",
+                warning="；".join(warnings),
+            )
+
+        kind = classify_ui_bounds(
+            layer.bounds,
+            store.manifest.canvas.width,
+            store.manifest.canvas.height,
+        )
+        return LayerRecognitionResult(
+            name=ENGLISH_LAYER_NAMES[kind],
+            kind=kind,
+            confidence=0.35,
+            source="本地形状识别",
+            warning="；".join(warnings),
+        )
+
+    @staticmethod
+    def _clean_layer_name(name: str) -> str:
+        return " ".join(name.split()).strip(" \"'“”‘’。，、")[:48].strip()
+
+    @classmethod
+    def _english_layer_name(cls, name: str, kind: LayerKind) -> str:
+        cleaned = cls._clean_layer_name(name)
+        if cleaned and cleaned.isascii() and any(character.isalnum() for character in cleaned):
+            return cleaned
+        return ENGLISH_LAYER_NAMES[kind]
 
     @staticmethod
     def _notify(progress: Progress | None, message: str, value: float | None) -> None:
@@ -866,30 +986,43 @@ class AnalysisPipeline:
         with Image.open(store.main_source_path) as opened:
             source = opened.convert("RGBA")
         if not checkpoint or not self._ensure_comfy():
-            return grabcut_mask(source, target)
-        try:
-            uploaded = self.comfy.upload_image(store.main_source_path)
-            workflow = sam31_workflow(
-                uploaded,
-                self._comfy_name("sam31", checkpoint),
-                [target.model_dump()],
-                positive_coords=[{"x": x, "y": y} for x, y in positive_points or []],
-                negative_coords=[{"x": x, "y": y} for x, y in negative_points or []],
-            )
-            outputs = self.comfy.run(
-                workflow,
-                store.root / "cache" / f"sam-refine-{uuid4().hex}",
-                progress=progress,
-                cancel=cancel,
-            )
-            if not outputs:
-                raise RuntimeError("SAM 3.1 未返回掩码")
-            with Image.open(outputs[0]) as opened:
-                return opened.convert("L").resize(source.size, Image.Resampling.BILINEAR)
-        except (OSError, RuntimeError, TimeoutError, httpx.HTTPError):
-            return grabcut_mask(source, target)
-        finally:
-            self.comfy.free()
+            sam_mask = grabcut_mask(source, target)
+        else:
+            try:
+                uploaded = self.comfy.upload_image(store.main_source_path)
+                workflow = sam31_workflow(
+                    uploaded,
+                    self._comfy_name("sam31", checkpoint),
+                    [target.model_dump()],
+                    positive_coords=[{"x": x, "y": y} for x, y in positive_points or []],
+                    negative_coords=[{"x": x, "y": y} for x, y in negative_points or []],
+                )
+                outputs = self.comfy.run(
+                    workflow,
+                    store.root / "cache" / f"sam-refine-{uuid4().hex}",
+                    progress=progress,
+                    cancel=cancel,
+                )
+                if not outputs:
+                    raise RuntimeError("SAM 3.1 未返回掩码")
+                with Image.open(outputs[0]) as opened:
+                    sam_mask = opened.convert("L").resize(source.size, Image.Resampling.BILINEAR)
+            except (OSError, RuntimeError, TimeoutError, httpx.HTTPError):
+                sam_mask = grabcut_mask(source, target)
+            finally:
+                self.comfy.free()
+
+        self._check_cancel(cancel)
+        alpha_result = AnalysisResult()
+        foreground_prior = self._run_birefnet(store, progress, cancel, alpha_result)
+        self._notify(progress, "融合 SAM、前景先验与软 Alpha", 0.92)
+        return fuse_alpha_masks(
+            sam_mask,
+            foreground_prior=self._proposal_prior(foreground_prior, target)
+            if foreground_prior is not None
+            else None,
+            source=source,
+        )
 
     @staticmethod
     def _duplicates_existing(store: ProjectStore, proposal: ComponentProposal) -> bool:

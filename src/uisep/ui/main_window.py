@@ -45,12 +45,20 @@ from PySide6.QtWidgets import (
 )
 
 from uisep.config import AppSettings, SettingsStore
-from uisep.core.image_ops import compose_project, error_heatmap, refine_mask, sha256_file
+from uisep.core.image_ops import (
+    color_crop_mask,
+    compose_project,
+    error_heatmap,
+    refine_mask,
+    safe_slug,
+    sha256_file,
+)
 from uisep.domain.models import BlendMode, Bounds, LayerKind, LayerNode, NineSliceStatus
 from uisep.domain.project import ProjectStore
 from uisep.exporting.exporter import ProjectExporter
+from uisep.exporting.layer_png import export_layer_png
 from uisep.paths import app_data_root
-from uisep.services.analysis import AnalysisOptions, AnalysisPipeline
+from uisep.services.analysis import AnalysisOptions, AnalysisPipeline, LayerRecognitionResult
 from uisep.services.comfyui import ComfyUIBackend
 from uisep.services.generation import GenerationService
 from uisep.services.llama_runtime import LlamaRuntimeManager
@@ -63,6 +71,7 @@ from uisep.ui.commands import (
     LayerStateCommand,
     MaskEditCommand,
 )
+from uisep.ui.mask_refine_dialog import MaskRefineDialog
 from uisep.ui.settings_dialog import SettingsDialog
 
 
@@ -110,6 +119,7 @@ class MainWindow(QMainWindow):
         self._refresh_scheduled = False
         self._completion_dialog: QMessageBox | None = None
         self._element_overlay_mode = "off"
+        self._view_mode = "original"
         self._element_overlay_image: Image.Image | None = None
         self._element_hit_map: np.ndarray | None = None
         self._element_hit_ids: dict[int, str] = {}
@@ -121,6 +131,7 @@ class MainWindow(QMainWindow):
         self._task_step_key = ""
         self._task_step_label = ""
         self._task_step_started_at: float | None = None
+        self._pending_layer_recognition: list[tuple[str, str]] = []
         self.setWindowTitle("UI Separator")
         self.resize(1540, 920)
         self.setMinimumSize(1060, 680)
@@ -151,6 +162,9 @@ class MainWindow(QMainWindow):
         self.save_action = self._action("保存", self.save_project, QKeySequence.StandardKey.Save)
         self.reference_action = self._action("添加参考图…", self.add_reference)
         self.export_action = self._action("导出游戏素材…", self.export_project, "Ctrl+Shift+E")
+        self.export_layer_png_action = self._action(
+            "导出选中图层 PNG…", self.export_selected_layer_png
+        )
         self.exit_action = self._action("退出", self.close)
         self.analyse_action = self._action("自动拆分", self.run_analysis, "F5")
         self.sam_action = self._action("应用 SAM 提示", self.apply_sam_prompts, "Ctrl+Enter")
@@ -158,20 +172,57 @@ class MainWindow(QMainWindow):
             "清空提示", lambda: self.clear_sam_prompts(), "Esc"
         )
         self.clear_prompts_action.setToolTip("清空全部正点、负点和框选提示")
-        self.refine_action = self._action("扩缩/羽化掩码…", self.refine_selected_mask)
+        self.refine_action = self._action("掩码精修…", self.refine_selected_mask)
         self.split_action = self._action("按连通区域拆分", self.split_selected)
         self.merge_action = self._action("合并选中图层", self.merge_selected)
-        self.element_overlay_action = QAction("元素覆盖：关闭", self)
-        self.element_overlay_action.setShortcut("8")
-        self.element_overlay_action.setToolTip(
-            "循环切换：只显示已勾选元素、显示全部元素、关闭覆盖层"
-        )
-        self.element_overlay_action.triggered.connect(self._cycle_element_overlay_mode)
         self.delete_action = self._action("删除图层", self.delete_selected, QKeySequence.StandardKey.Delete)
         self.background_action = self._action("补全当前掩码区域…", self.generate_background)
         self.element_action = self._action("补全选中元素…", self.generate_element)
         self.settings_action = self._action("设置与模型…", self.open_settings)
         self.about_action = self._action("关于…", lambda: AboutDialog(self).exec())
+        self.fit_action = self._action("适合窗口", self.canvas.fit_image, "0")
+        self.sam_action.setIconText("应用 SAM")
+        self.refine_action.setIconText("掩码精修")
+        self.background_action.setIconText("背景补全")
+        self.element_action.setIconText("元素补全")
+
+        self.element_overlay_group = QActionGroup(self)
+        self.element_overlay_group.setExclusive(True)
+        self.element_overlay_actions: dict[str, QAction] = {}
+        for label, mode, tooltip in (
+            ("不显示", "off", "关闭彩色元素覆盖层"),
+            ("已勾选", "checked", "用不同颜色显示图层树中已勾选为可见的元素"),
+            ("全部", "all", "用不同颜色显示全部元素，包括未勾选的元素"),
+        ):
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.setData(mode)
+            action.setToolTip(tooltip)
+            action.setChecked(mode == "off")
+            action.triggered.connect(
+                lambda _checked=False, value=mode: self._set_element_overlay_mode(value)
+            )
+            self.element_overlay_group.addAction(action)
+            self.element_overlay_actions[mode] = action
+
+        self.view_mode_group = QActionGroup(self)
+        self.view_mode_group.setExclusive(True)
+        self.view_mode_actions: dict[str, QAction] = {}
+        for label, mode, tooltip in (
+            ("原图", "original", "显示只读原始效果图"),
+            ("选中图层", "selected", "只显示当前选中图层，不叠加选中蒙版或彩色覆盖"),
+            ("重合成", "composite", "显示当前可见图层的重合成结果"),
+            ("误差热图", "heatmap", "显示原图与重合成结果之间的误差"),
+        ):
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.setData(mode)
+            action.setToolTip(tooltip)
+            action.setChecked(mode == "original")
+            action.triggered.connect(lambda _checked=False, value=mode: self._set_view_mode(value))
+            self.view_mode_group.addAction(action)
+            self.view_mode_actions[mode] = action
+
         self.undo_action = self.undo_stack.createUndoAction(self, "撤销")
         self.undo_action.setShortcut(QKeySequence.StandardKey.Undo)
         self.redo_action = self.undo_stack.createRedoAction(self, "重做")
@@ -185,6 +236,7 @@ class MainWindow(QMainWindow):
             self.save_action,
             self.reference_action,
             self.export_action,
+            self.export_layer_png_action,
             self.exit_action,
         ):
             file_menu.addAction(action)
@@ -199,40 +251,53 @@ class MainWindow(QMainWindow):
                 self.refine_action,
                 self.split_action,
                 self.merge_action,
-                self.element_overlay_action,
                 self.background_action,
                 self.element_action,
             ]
         )
+        view = self.menuBar().addMenu("视图")
+        view.addAction(self.fit_action)
+        canvas_mode = view.addMenu("画布显示")
+        canvas_mode.addActions(list(self.view_mode_actions.values()))
+        element_overlay = view.addMenu("元素覆盖")
+        element_overlay.addActions(list(self.element_overlay_actions.values()))
         tools = self.menuBar().addMenu("工具")
         tools.addAction(self.settings_action)
         help_menu = self.menuBar().addMenu("帮助")
         help_menu.addAction(self.about_action)
 
     def _build_toolbar(self) -> None:
-        toolbar = QToolBar("主工具")
-        toolbar.setMovable(False)
-        self.addToolBar(toolbar)
-        toolbar.addActions([self.new_action, self.open_action, self.save_action])
-        toolbar.addSeparator()
-        toolbar.addWidget(QLabel("候选 "))
+        project_toolbar = self.project_toolbar = QToolBar("工程与自动处理", self)
+        project_toolbar.setObjectName("projectToolbar")
+        project_toolbar.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, project_toolbar)
+        project_toolbar.addActions([self.new_action, self.open_action, self.save_action])
+        project_toolbar.addSeparator()
+        project_toolbar.addWidget(QLabel("候选 "))
         self.analysis_mode_combo = QComboBox()
         self.analysis_mode_combo.addItem("快速", "quick")
         self.analysis_mode_combo.addItem("全量", "exhaustive")
-        self.analysis_mode_combo.addItem("混合（推荐）", "hybrid")
+        self.analysis_mode_combo.addItem("混合", "hybrid")
         selected_mode = self.analysis_mode_combo.findData(self.settings.analysis_candidate_mode)
         self.analysis_mode_combo.setCurrentIndex(max(0, selected_mode))
         self.analysis_mode_combo.setToolTip(
             "快速：语义框和基础轮廓；全量：SAM2.1 官方自动掩码；"
-            "混合：合并 SAM2.1、语义、OCR 和分层候选。"
+            "混合：合并快速候选、SAM2.1、语义和 OCR。"
         )
         self.analysis_mode_combo.currentIndexChanged.connect(self._analysis_mode_changed)
-        toolbar.addWidget(self.analysis_mode_combo)
-        toolbar.addAction(self.analyse_action)
-        toolbar.addAction(self.export_action)
-        toolbar.addSeparator()
-        group = QActionGroup(self)
-        group.setExclusive(True)
+        project_toolbar.addWidget(self.analysis_mode_combo)
+        project_toolbar.addAction(self.analyse_action)
+        project_toolbar.addSeparator()
+        project_toolbar.addAction(self.export_action)
+
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        mask_toolbar = self.mask_toolbar = QToolBar("选择与掩码", self)
+        mask_toolbar.setObjectName("maskToolbar")
+        mask_toolbar.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, mask_toolbar)
+        mask_toolbar.addWidget(QLabel("工具 "))
+        self.canvas_tool_group = QActionGroup(self)
+        self.canvas_tool_group.setExclusive(True)
         for label, tool, shortcut in (
             ("平移", "pan", "1"),
             ("框选", "box", "2"),
@@ -251,11 +316,10 @@ class MainWindow(QMainWindow):
             if tool in {"positive", "negative"}:
                 action.setToolTip("左键添加提示点；右键点击点附近删除；Esc 清空全部提示")
             action.triggered.connect(lambda checked=False, value=tool: self._set_canvas_tool(value))
-            group.addAction(action)
-            toolbar.addAction(action)
-        toolbar.addAction(self.clear_prompts_action)
-        toolbar.addSeparator()
-        toolbar.addWidget(QLabel("画笔/橡皮大小 "))
+            self.canvas_tool_group.addAction(action)
+            mask_toolbar.addAction(action)
+        mask_toolbar.addSeparator()
+        mask_toolbar.addWidget(QLabel("大小 "))
         self.brush_size_spin = QSpinBox()
         self.brush_size_spin.setRange(1, 256)
         self.brush_size_spin.setValue(self.settings.brush_size)
@@ -263,16 +327,30 @@ class MainWindow(QMainWindow):
         self.brush_size_spin.setToolTip("画布圆圈显示实际像素直径；该数值会自动记住")
         self.brush_size_spin.valueChanged.connect(self._set_brush_size)
         self.canvas.set_brush_size(self.settings.brush_size)
-        toolbar.addWidget(self.brush_size_spin)
-        fit = self._action("适合窗口", self.canvas.fit_image, "0")
-        toolbar.addAction(fit)
-        toolbar.addSeparator()
-        toolbar.addAction(self.element_overlay_action)
-        toolbar.addSeparator()
-        self.view_mode = QComboBox()
-        self.view_mode.addItems(["原图", "重合成", "误差热图", "选中图层"])
-        self.view_mode.currentTextChanged.connect(self.refresh_canvas)
-        toolbar.addWidget(self.view_mode)
+        mask_toolbar.addWidget(self.brush_size_spin)
+        mask_toolbar.addSeparator()
+        mask_toolbar.addAction(self.clear_prompts_action)
+        mask_toolbar.addAction(self.sam_action)
+        mask_toolbar.addAction(self.refine_action)
+
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        view_toolbar = self.view_toolbar = QToolBar("视图与补全", self)
+        view_toolbar.setObjectName("viewToolbar")
+        view_toolbar.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, view_toolbar)
+        view_toolbar.addAction(self.fit_action)
+        view_toolbar.addSeparator()
+        view_toolbar.addWidget(QLabel("元素覆盖 "))
+        for mode in ("off", "checked", "all"):
+            view_toolbar.addAction(self.element_overlay_actions[mode])
+        view_toolbar.addSeparator()
+        view_toolbar.addWidget(QLabel("画布 "))
+        for mode in ("original", "selected", "composite", "heatmap"):
+            view_toolbar.addAction(self.view_mode_actions[mode])
+        view_toolbar.addSeparator()
+        view_toolbar.addWidget(QLabel("补全 "))
+        view_toolbar.addAction(self.background_action)
+        view_toolbar.addAction(self.element_action)
 
     def _analysis_mode_changed(self, _index: int) -> None:
         mode = self.analysis_mode_combo.currentData()
@@ -321,6 +399,10 @@ class MainWindow(QMainWindow):
         for button in (add_group, split, merge, remove):
             row.addWidget(button)
         layout.addLayout(row)
+        self.export_layer_png_button = QPushButton("导出选中图层 PNG…")
+        self.export_layer_png_button.setToolTip("按非透明像素的最小边界导出透明 PNG，不保留空白边距")
+        self.export_layer_png_button.clicked.connect(self.export_selected_layer_png)
+        layout.addWidget(self.export_layer_png_button)
         return page
 
     def _properties_page(self) -> QWidget:
@@ -499,6 +581,7 @@ class MainWindow(QMainWindow):
         self._positive_points.clear()
         self._negative_points.clear()
         self._sam_bounds = None
+        self._pending_layer_recognition.clear()
         self.canvas.clear_prompts()
         self.setWindowTitle(f"{store.manifest.name} — UI Separator")
         self.refresh_all(fit=True)
@@ -561,6 +644,80 @@ class MainWindow(QMainWindow):
 
         self._start_task("导出素材", operation, self._export_finished)
 
+    def export_selected_layer_png(self) -> None:
+        layers = self.selected_layers()
+        if not self.store or not layers:
+            QMessageBox.information(self, "导出图层 PNG", "请先在图层树中选择一个或多个图层。")
+            return
+        initial_directory = (
+            Path(self.settings.last_project_directory)
+            if self.settings.last_project_directory
+            else self.store.root.parent
+        )
+        if not initial_directory.is_dir():
+            initial_directory = self.store.root.parent
+
+        if len(layers) > 1:
+            selected_folder = QFileDialog.getExistingDirectory(
+                self,
+                "选择多个图层 PNG 的导出目录",
+                str(initial_directory),
+            )
+            if not selected_folder:
+                return
+            destination_folder = Path(selected_folder)
+            used_names = {path.name.lower() for path in destination_folder.iterdir()}
+            exported: list[Path] = []
+            failures: list[str] = []
+            for layer in layers:
+                stem = safe_slug(layer.name)
+                candidate = f"{stem}.png"
+                ordinal = 2
+                while candidate.lower() in used_names:
+                    candidate = f"{stem}-{ordinal}.png"
+                    ordinal += 1
+                used_names.add(candidate.lower())
+                destination = destination_folder / candidate
+                try:
+                    export_layer_png(self.store, layer, destination)
+                    exported.append(destination)
+                except Exception as error:
+                    failures.append(f"{layer.name}：{error}")
+            if failures:
+                QMessageBox.warning(
+                    self,
+                    "部分图层无法导出",
+                    f"成功导出 {len(exported)} 个，失败 {len(failures)} 个：\n"
+                    + "\n".join(failures),
+                )
+            if exported:
+                self.status_label.setText(
+                    f"已导出 {len(exported)} 个选中图层 PNG 到 {destination_folder}"
+                )
+            return
+
+        layer = layers[0]
+        suggested = initial_directory / f"{safe_slug(layer.name)}.png"
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出选中图层 PNG",
+            str(suggested),
+            "PNG 图片 (*.png)",
+        )
+        if not selected:
+            return
+        destination = Path(selected)
+        if destination.suffix.lower() != ".png":
+            destination = destination.with_suffix(".png")
+        try:
+            width, height = export_layer_png(self.store, layer, destination)
+        except Exception as error:
+            QMessageBox.critical(self, "无法导出图层 PNG", str(error))
+            return
+        self.status_label.setText(
+            f"已导出“{layer.name}”：{destination.name}（{width} × {height} px，已去除透明空边）"
+        )
+
     def _export_finished(self, result) -> None:
         QMessageBox.information(
             self,
@@ -580,6 +737,7 @@ class MainWindow(QMainWindow):
                 return pipeline.run(
                     store,
                     options=AnalysisOptions(
+                        use_layered=False,
                         candidate_mode=settings.analysis_candidate_mode,
                         max_components=settings.max_auto_components,
                         sam2_points_per_crop=settings.sam2_points_per_crop,
@@ -701,6 +859,7 @@ class MainWindow(QMainWindow):
                 )
             )
             self._select_layer_id(layer.id)
+            self._queue_layer_recognition(layer.id, layer.name)
         self.apply_sam_prompts()
 
     def _point_added(self, x: int, y: int, positive: bool) -> None:
@@ -778,21 +937,133 @@ class MainWindow(QMainWindow):
             )
         )
         self._select_layer_id(created.id)
+        self._queue_layer_recognition(created.id, created.name)
+
+    def _queue_layer_recognition(self, layer_id: str, placeholder_name: str) -> None:
+        entry = (layer_id, placeholder_name)
+        if entry not in self._pending_layer_recognition:
+            self._pending_layer_recognition.append(entry)
+        QTimer.singleShot(0, self._start_next_layer_recognition)
+
+    def _start_next_layer_recognition(self) -> None:
+        if self._busy or not self.store or not self._pending_layer_recognition:
+            return
+        layer_id, placeholder_name = self._pending_layer_recognition.pop(0)
+        try:
+            layer = self.store.manifest.layer(layer_id)
+        except KeyError:
+            QTimer.singleShot(0, self._start_next_layer_recognition)
+            return
+        if layer.name != placeholder_name:
+            QTimer.singleShot(0, self._start_next_layer_recognition)
+            return
+        store, settings = self.store, self.settings
+
+        def operation(progress, cancel):
+            pipeline = AnalysisPipeline(settings, comfy=self.comfy_backend, llama=self.llama_runtime)
+            try:
+                return pipeline.recognize_layer(
+                    store,
+                    layer_id,
+                    progress=progress,
+                    cancel=cancel,
+                )
+            finally:
+                pipeline.close()
+
+        def finished(result: object) -> None:
+            if not isinstance(result, LayerRecognitionResult):
+                return
+            try:
+                current = store.manifest.layer(layer_id)
+            except KeyError:
+                return
+            if current.name != placeholder_name:
+                return
+            before = current.model_copy(deep=True)
+            after = current.model_copy(deep=True)
+            after.name = self._unique_layer_name(result.name, excluding=layer_id)
+            after.kind = result.kind
+            after.confidence.semantic = max(after.confidence.semantic, result.confidence)
+            after.notes.append(f"自动识别命名：{result.source}")
+            if result.warning:
+                after.notes.append(result.warning)
+            self.undo_stack.push(
+                LayerStateCommand(
+                    store,
+                    layer_id,
+                    before,
+                    after,
+                    self.refresh_all,
+                    "自动识别并命名图层",
+                )
+            )
+            self._select_layer_id(layer_id)
+            self.status_label.setText(f"已识别为“{after.name}”")
+
+        self._start_task("识别并命名图层", operation, finished)
+
+    def _unique_layer_name(self, name: str, *, excluding: str) -> str:
+        assert self.store is not None
+        used = {layer.name for layer in self.store.manifest.layers if layer.id != excluding}
+        if name not in used:
+            return name
+        ordinal = 2
+        while f"{name} {ordinal}" in used:
+            ordinal += 1
+        return f"{name} {ordinal}"
 
     def refine_selected_mask(self) -> None:
         layer = self.selected_layer()
         if not self.store or not layer:
             return
-        expand, ok = QInputDialog.getInt(self, "掩码扩缩", "像素（负数为收缩）", 0, -128, 128)
-        if not ok:
-            return
-        feather, ok = QInputDialog.getDouble(self, "掩码羽化", "羽化半径", 1.0, 0, 64, 1)
-        if not ok:
+        if layer.locked:
+            QMessageBox.information(self, "掩码精修", "当前图层已锁定，请先解除锁定。")
             return
         before = self._layer_mask(layer)
-        after = refine_mask(before, expand, feather)
+        if before.getbbox() is None:
+            QMessageBox.information(self, "掩码精修", "当前图层没有可编辑的非空掩码。")
+            return
+        with Image.open(self.store.main_source_path) as opened:
+            source = opened.convert("RGB")
+        dialog = MaskRefineDialog(self, source=source, mask=before)
+        after = before.copy()
+
+        def preview(*_values: object) -> None:
+            nonlocal after
+            color_point, tolerance, connected = dialog.color_values()
+            color_cropped = (
+                color_crop_mask(
+                    before,
+                    source,
+                    color_point,
+                    tolerance,
+                    connected=connected,
+                )
+                if color_point is not None
+                else before
+            )
+            after = refine_mask(color_cropped, *dialog.values())
+            dialog.set_mask_preview(after)
+            self.canvas.set_element_overlay(None)
+            self.canvas.set_mask(after, QColor(36, 180, 255, 210))
+            self.canvas.viewport().update()
+
+        dialog.values_changed.connect(preview)
+        dialog.color_settings_changed.connect(preview)
+        preview()
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        self.refresh_canvas()
+        if not accepted:
+            return
+        if after.getbbox() is None:
+            QMessageBox.information(self, "掩码精修", "调整结果为空，未修改图层。")
+            return
+        if ImageChops.difference(before, after).getbbox() is None:
+            self.status_label.setText("掩码精修参数未改变，图层保持不变")
+            return
         self.undo_stack.push(
-            MaskEditCommand(self.store, layer.id, before, after, self.refresh_all, "扩缩/羽化掩码")
+            MaskEditCommand(self.store, layer.id, before, after, self.refresh_all, "精修掩码")
         )
 
     def _layer_mask(self, layer: LayerNode) -> Image.Image:
@@ -1225,25 +1496,30 @@ class MainWindow(QMainWindow):
             self.canvas.set_element_overlay(None)
             return
         try:
-            mode = self.view_mode.currentText()
+            mode = self._view_mode
             with Image.open(self.store.main_source_path) as opened:
                 original = opened.convert("RGBA")
-            if mode == "重合成":
+            if mode == "composite":
                 display = compose_project(self.store.root, self.store.manifest)
-            elif mode == "误差热图":
+            elif mode == "heatmap":
                 display = error_heatmap(original, compose_project(self.store.root, self.store.manifest))
-            elif mode == "选中图层":
-                layer = self.selected_layer()
-                display = Image.new("RGBA", original.size, (0, 0, 0, 0))
-                if layer and layer.rgba_asset:
-                    with Image.open(self.store.absolute(layer.rgba_asset)) as opened:
-                        display.alpha_composite(opened.convert("RGBA"), (layer.bounds.x, layer.bounds.y))
+            elif mode == "selected":
+                selected_ids = {layer.id for layer in self.selected_layers()}
+                display = compose_project(
+                    self.store.root,
+                    self.store.manifest,
+                    included_layer_ids=selected_ids,
+                    respect_visibility=False,
+                )
             else:
                 display = original
             self.canvas.setUpdatesEnabled(False)
             try:
                 self.canvas.set_image(display, fit=fit)
-                if self._element_overlay_mode != "off":
+                if mode == "selected":
+                    self.canvas.set_element_overlay(None)
+                    self.canvas.set_mask(None)
+                elif self._element_overlay_mode != "off":
                     self.canvas.set_element_overlay(self._get_element_overlay())
                     self.canvas.set_mask(
                         self._selected_element_mask(), QColor(255, 226, 66), outline=True
@@ -1284,21 +1560,26 @@ class MainWindow(QMainWindow):
             item.setSelected(True)
             self.layer_tree.scrollToItem(item)
 
-    def _cycle_element_overlay_mode(self, _checked: bool = False) -> None:
-        if not self.store:
+    def _set_view_mode(self, mode: str) -> None:
+        if mode not in self.view_mode_actions:
             return
-        next_mode = {"off": "checked", "checked": "all", "all": "off"}
-        self._element_overlay_mode = next_mode[self._element_overlay_mode]
-        labels = {
-            "checked": "元素覆盖：勾选",
-            "all": "元素覆盖：全部",
-            "off": "元素覆盖：关闭",
-        }
-        self.element_overlay_action.setText(labels[self._element_overlay_mode])
+        self._view_mode = mode
+        action = self.view_mode_actions[mode]
+        if not action.isChecked():
+            action.setChecked(True)
+        self.refresh_canvas()
+
+    def _set_element_overlay_mode(self, mode: str) -> None:
+        if mode not in self.element_overlay_actions:
+            return
+        self._element_overlay_mode = mode
+        action = self.element_overlay_actions[mode]
+        if not action.isChecked():
+            action.setChecked(True)
         self._invalidate_element_overlay()
-        if self._element_overlay_mode == "checked":
+        if mode == "checked":
             self.status_label.setText("彩色选择：显示已勾选元素；点击元素可加入或取消多选")
-        elif self._element_overlay_mode == "all":
+        elif mode == "all":
             self.status_label.setText("彩色选择：显示全部元素（包括未勾选项）")
         else:
             self.status_label.setText("已关闭彩色元素选择")
@@ -1511,7 +1792,16 @@ class MainWindow(QMainWindow):
         self._task_step_key = ""
         self._task_step_label = ""
         self._task_step_started_at = None
-        QTimer.singleShot(0, lambda: self._deliver_task_result(callback, result, error))
+        QTimer.singleShot(0, lambda: self._complete_task(callback, result, error))
+
+    def _complete_task(
+        self,
+        callback: Callable[[object], None] | None,
+        result: object,
+        error: str | None,
+    ) -> None:
+        self._deliver_task_result(callback, result, error)
+        self._start_next_layer_recognition()
 
     def _append_operation_log(self, message: str) -> None:
         timestamp = datetime.now().strftime("%H:%M:%S")
@@ -1624,9 +1914,7 @@ class MainWindow(QMainWindow):
         self.layer_tree.setEnabled(not busy)
         self.canvas.setEnabled(not busy)
         self.analysis_mode_combo.setEnabled(not busy)
-        self.analyse_action.setEnabled(not busy and self.store is not None)
-        self.element_overlay_action.setEnabled(not busy and self.store is not None)
-        self.clear_prompts_action.setEnabled(not busy and self.store is not None)
+        self._update_enabled_state()
         self.status_label.setText(label)
 
     def _update_enabled_state(self) -> None:
@@ -1635,18 +1923,22 @@ class MainWindow(QMainWindow):
             self.save_action,
             self.reference_action,
             self.export_action,
+            self.export_layer_png_action,
             self.analyse_action,
             self.sam_action,
             self.clear_prompts_action,
             self.refine_action,
             self.split_action,
             self.merge_action,
-            self.element_overlay_action,
             self.delete_action,
             self.background_action,
             self.element_action,
+            self.fit_action,
+            *self.element_overlay_actions.values(),
+            *self.view_mode_actions.values(),
         ):
             action.setEnabled(has and not self._busy)
+        self.export_layer_png_button.setEnabled(has and not self._busy)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._busy:

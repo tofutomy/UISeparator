@@ -179,6 +179,31 @@ UI_TREE_SCHEMA: dict[str, Any] = {
     "required": ["components"],
 }
 
+LAYER_CONTENT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "name": {"type": "string"},
+        "kind": {
+            "type": "string",
+            "enum": [
+                "background",
+                "panel",
+                "control",
+                "icon",
+                "progress",
+                "badge",
+                "decoration",
+                "text",
+                "effect",
+                "unknown",
+            ],
+        },
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    },
+    "required": ["name", "kind", "confidence"],
+}
+
 
 class LlamaRuntimeManager:
     def __init__(self, root: Path | None = None) -> None:
@@ -341,20 +366,24 @@ class LlamaRuntimeManager:
         if log:
             log.close()
 
-    def analyze_image(self, image: Path, width: int, height: int, timeout: float = 180.0) -> dict[str, Any]:
+    def _analyze_image_json(
+        self,
+        image: Path,
+        prompt: str,
+        schema_name: str,
+        schema: dict[str, Any],
+        *,
+        max_tokens: int,
+        timeout: float,
+    ) -> dict[str, Any]:
         if not self.is_running:
             raise RuntimeError("llama-server 未运行")
         mime = "image/png" if image.suffix.lower() == ".png" else "image/jpeg"
         encoded = base64.b64encode(image.read_bytes()).decode("ascii")
-        prompt = (
-            f"分析这张 {width}x{height} 游戏 UI 效果图。列出所有独立可导出的视觉组件，"
-            "包括背景、面板、按钮、图标、进度条、文字、装饰和发光特效。"
-            "坐标必须使用原图左上角像素坐标；避免把同一组件重复列出；parent 使用父组件名称或 null。"
-        )
         payload = {
             "model": "qwen3-vl",
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": max_tokens,
             "messages": [
                 {
                     "role": "user",
@@ -366,7 +395,7 @@ class LlamaRuntimeManager:
             ],
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": "ui_tree", "strict": True, "schema": UI_TREE_SCHEMA},
+                "json_schema": {"name": schema_name, "strict": True, "schema": schema},
             },
         }
         response = httpx.post(
@@ -382,6 +411,51 @@ class LlamaRuntimeManager:
             if content.startswith("json"):
                 content = content[4:].lstrip()
         parsed = json.loads(content)
+        if not isinstance(parsed, dict):
+            raise ValueError("VLM 响应不是 JSON 对象")
+        return parsed
+
+    def analyze_image(
+        self,
+        image: Path,
+        width: int,
+        height: int,
+        timeout: float = 180.0,
+    ) -> dict[str, Any]:
+        prompt = (
+            f"分析这张 {width}x{height} 游戏 UI 效果图。列出所有独立可导出的视觉组件，"
+            "包括背景、面板、按钮、图标、进度条、文字、装饰和发光特效。"
+            "坐标必须使用原图左上角像素坐标；避免把同一组件重复列出；parent 使用父组件名称或 null。"
+        )
+        parsed = self._analyze_image_json(
+            image,
+            prompt,
+            "ui_tree",
+            UI_TREE_SCHEMA,
+            max_tokens=4096,
+            timeout=timeout,
+        )
         if not isinstance(parsed.get("components"), list):
             raise ValueError("VLM 响应缺少 components")
+        return parsed
+
+    def analyze_layer(self, image: Path, timeout: float = 180.0) -> dict[str, Any]:
+        prompt = (
+            "This is one visual element extracted from a game UI; transparent pixels are not part "
+            "of the element. Identify its specific content and return a concise English layer name "
+            "in Title Case using ASCII characters only, preferably 2-6 words describing its purpose "
+            "or visible content. Translate non-English visible text by meaning instead of copying it. "
+            "Do not use placeholders such as Layer, Manual Selection, or Unknown Element, and do not "
+            "add a number. Choose the closest UI kind and provide a confidence score."
+        )
+        parsed = self._analyze_image_json(
+            image,
+            prompt,
+            "layer_content",
+            LAYER_CONTENT_SCHEMA,
+            max_tokens=256,
+            timeout=timeout,
+        )
+        if not str(parsed.get("name", "")).strip():
+            raise ValueError("VLM 响应缺少图层名称")
         return parsed

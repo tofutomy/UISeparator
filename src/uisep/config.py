@@ -33,7 +33,7 @@ class AppSettings(BaseModel):
     analysis_timeout_seconds: int = Field(default=600, ge=30, le=3600)
     autosave_seconds: int = Field(default=20, ge=5, le=600)
     max_auto_components: int = Field(default=64, ge=4, le=256)
-    analysis_candidate_mode: AnalysisCandidateMode = "hybrid"
+    analysis_candidate_mode: AnalysisCandidateMode = "quick"
     sam2_points_per_crop: int = Field(default=32, ge=8, le=64)
     sam2_points_per_batch: int = Field(default=64, ge=1, le=256)
     sam2_crop_layers: int = Field(default=1, ge=0, le=2)

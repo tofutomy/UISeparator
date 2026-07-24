@@ -43,9 +43,10 @@ MODEL_SPECS: tuple[ModelSpec, ...] = (
     ModelSpec("birefnet", "BiRefNet", "background_removal", ("*birefnet*.safetensors",), False),
     ModelSpec(
         "qwen_layered",
-        "Qwen Image Layered FP8 mixed",
+        "Qwen Image Layered FP8 mixed（实验性，初拆不使用）",
         "diffusion_models",
         ("*qwen*image*layered*fp8mixed*.safetensors", "*qwen*image*layered*fp8*.safetensors"),
+        False,
     ),
     ModelSpec(
         "qwen_layered_bf16",
@@ -54,7 +55,13 @@ MODEL_SPECS: tuple[ModelSpec, ...] = (
         ("*qwen*image*layered*bf16*.safetensors",),
         False,
     ),
-    ModelSpec("qwen_layered_vae", "Qwen Image Layered VAE", "vae", ("*qwen*layered*vae*.safetensors",)),
+    ModelSpec(
+        "qwen_layered_vae",
+        "Qwen Image Layered VAE（实验性）",
+        "vae",
+        ("*qwen*layered*vae*.safetensors",),
+        False,
+    ),
     ModelSpec(
         "qwen_image",
         "Qwen Image",

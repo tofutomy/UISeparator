@@ -35,7 +35,7 @@
     },
     {
       "role": "qwen_layered",
-      "label": "Qwen Image Layered FP8 mixed",
+      "label": "Qwen Image Layered FP8 mixed（实验性，初拆不使用）",
       "repoId": "Comfy-Org/Qwen-Image-Layered_ComfyUI",
       "filename": "split_files/diffusion_models/qwen_image_layered_fp8mixed.safetensors",
       "targetName": "qwen_image_layered_fp8mixed.safetensors",
@@ -46,7 +46,7 @@
     },
     {
       "role": "qwen_layered_vae",
-      "label": "Qwen Image Layered VAE",
+      "label": "Qwen Image Layered VAE（实验性）",
       "repoId": "Comfy-Org/Qwen-Image-Layered_ComfyUI",
       "filename": "split_files/vae/qwen_image_layered_vae.safetensors",
       "targetName": "qwen_image_layered_vae.safetensors",

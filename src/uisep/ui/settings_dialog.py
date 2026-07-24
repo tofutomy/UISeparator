@@ -152,13 +152,13 @@ class SettingsDialog(QDialog):
         self.max_components.setRange(4, 256)
         self.max_components.setValue(self._original.max_auto_components)
         self.candidate_mode = QComboBox()
-        self.candidate_mode.addItem("快速：语义框 + 基础轮廓", "quick")
+        self.candidate_mode.addItem("快速：语义框 + 基础轮廓（默认）", "quick")
         self.candidate_mode.addItem("全量：SAM2.1 自动掩码", "exhaustive")
-        self.candidate_mode.addItem("混合：SAM2.1、语义和 OCR（推荐）", "hybrid")
+        self.candidate_mode.addItem("混合：SAM2.1、语义和 OCR", "hybrid")
         selected_mode = self.candidate_mode.findData(self._original.analysis_candidate_mode)
         self.candidate_mode.setCurrentIndex(max(0, selected_mode))
         self.candidate_mode.setToolTip(
-            "快速模式耗时较短；全量模式使用官方 SAM2.1；混合模式兼顾语义名称与召回率。"
+            "默认快速模式耗时较短；全量模式使用官方 SAM2.1；混合模式兼顾语义名称与召回率。"
         )
         form.addRow("任务超时", self.timeout)
         form.addRow("自动保存间隔", self.autosave)
