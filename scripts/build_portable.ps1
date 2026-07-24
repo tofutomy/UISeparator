@@ -9,6 +9,22 @@ $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptRoot '..'))
 $runtimeRoot = Join-Path $repoRoot 'runtime\llama\win-x64-cuda12'
 $executable = Join-Path $runtimeRoot 'llama-server.exe'
 $hashes = Join-Path $runtimeRoot 'files.json'
+$globalSettings = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'UISeparator\settings.json'
+
+if (-not (Test-Path -LiteralPath $globalSettings)) {
+    $legacySettings = @(
+        (Join-Path $repoRoot 'dist\UISeparator\data\settings.json'),
+        (Join-Path $repoRoot '.uisep-data\settings.json')
+    ) | Where-Object { Test-Path -LiteralPath $_ } |
+        Sort-Object { (Get-Item -LiteralPath $_).LastWriteTimeUtc } -Descending |
+        Select-Object -First 1
+    if ($legacySettings) {
+        $globalSettingsDirectory = Split-Path -Parent $globalSettings
+        New-Item -ItemType Directory -Path $globalSettingsDirectory -Force | Out-Null
+        Copy-Item -LiteralPath $legacySettings -Destination $globalSettings
+        Write-Host "Migrated settings to $globalSettings"
+    }
+}
 
 if (-not $SkipRuntimeFetch -and (-not (Test-Path -LiteralPath $executable) -or -not (Test-Path -LiteralPath $hashes))) {
     & (Join-Path $scriptRoot 'fetch_llama_runtime.ps1')

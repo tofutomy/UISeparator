@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from platformdirs import user_data_dir
+from platformdirs import user_config_dir, user_data_dir
 
 APP_NAME = "UISeparator"
 
@@ -43,3 +43,22 @@ def app_data_root() -> Path:
         root = source_root() / ".uisep-data"
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+def settings_path() -> Path:
+    override = os.getenv("UISEP_DATA_DIR")
+    if override:
+        return Path(override).expanduser().resolve() / "settings.json"
+    return Path(user_config_dir(APP_NAME, roaming=False)) / "settings.json"
+
+
+def legacy_settings_paths() -> tuple[Path, ...]:
+    if os.getenv("UISEP_DATA_DIR"):
+        return ()
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "data" / "settings.json")
+    else:
+        candidates.append(source_root() / ".uisep-data" / "settings.json")
+    current = settings_path()
+    return tuple(path for path in candidates if path != current)

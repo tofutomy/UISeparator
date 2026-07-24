@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from uisep.paths import app_data_root
+from uisep.paths import legacy_settings_paths, settings_path
 
 DEFAULT_COMFY_ROOT = Path(r"I:\Stable diffusion\ComfyUI-aki-v3\ComfyUI")
 AnalysisCandidateMode = Literal["quick", "exhaustive", "hybrid"]
@@ -47,15 +47,36 @@ class AppSettings(BaseModel):
 
 class SettingsStore:
     def __init__(self, path: Path | None = None) -> None:
-        self.path = path or (app_data_root() / "settings.json")
+        self.path = path or settings_path()
+        self._migrate_legacy = path is None
 
     def load(self) -> AppSettings:
-        if not self.path.exists():
-            return AppSettings()
+        if self.path.exists():
+            loaded = self._load_from(self.path)
+            return loaded or AppSettings()
+        if self._migrate_legacy:
+            candidates = sorted(
+                (path for path in legacy_settings_paths() if path.exists()),
+                key=lambda path: path.stat().st_mtime,
+                reverse=True,
+            )
+            for candidate in candidates:
+                loaded = self._load_from(candidate)
+                if loaded is None:
+                    continue
+                try:
+                    self.save(loaded)
+                except OSError:
+                    pass
+                return loaded
+        return AppSettings()
+
+    @staticmethod
+    def _load_from(path: Path) -> AppSettings | None:
         try:
-            return AppSettings.model_validate_json(self.path.read_text(encoding="utf-8"))
+            return AppSettings.model_validate_json(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return AppSettings()
+            return None
 
     def save(self, settings: AppSettings) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
