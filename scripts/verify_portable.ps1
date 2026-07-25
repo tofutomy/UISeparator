@@ -25,4 +25,4 @@ foreach ($item in $files.files) {
         throw "Bundled file hash mismatch: $($item.name)"
     }
 }
-Write-Host "Portable UI Separator verified with llama.cpp $($manifest.version)."
+Write-Host "Portable $(Split-Path -Leaf $portable) verified with llama.cpp $($manifest.version)."

@@ -1,6 +1,6 @@
 # UI Separator 完整使用说明书
 
-本文适用于当前 Windows 便携版 UI Separator。软件用于把一张扁平游戏 UI 效果图整理为可编辑图层、透明 PNG、布局 JSON、分层 PSD 和质量报告。
+UI Separator 属于游戏美术资源工具集。本文适用于当前 Windows 便携版 UI Separator。软件用于把一张扁平游戏 UI 效果图整理为可编辑图层、透明 PNG、布局 JSON、分层 PSD 和质量报告。批量图片重命名工具（UIRenamer）的说明见 [RENAME_GUIDE.md](RENAME_GUIDE.md)。
 
 > 重要：单张合成图无法唯一恢复被遮挡内容、半透明原色或原始矢量结构。生成补全结果属于候选推断，不代表原始素材。
 

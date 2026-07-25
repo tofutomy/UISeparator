@@ -2,7 +2,9 @@
 
 ## 项目结构与模块职责
 
-应用代码位于 `src/uisep/`：`domain/` 管理 `.uisep` 工程与数据模型，`core/` 放置图像算法，`services/` 负责模型、ComfyUI 和 llama-server，`ui/` 实现 PySide6 界面，`exporting/` 输出 PSD、PNG 与 JSON，`resources/` 保存模型清单。`src/uisep_rename/` 是独立的批量图片识别重命名工具（CLI 与简易 GUI），复用 `uisep` 的 `LlamaRuntimeManager` 与 `ModelRegistry`，禁止反向依赖。测试位于 `tests/`；便携版配置和维护脚本分别位于 `packaging/`、`scripts/`。`runtime/llama/win-x64-cuda12/` 只保存固定版本运行时及其许可、哈希清单，不要提交模型权重。
+项目定位为游戏美术资源工具集，包含 UI Separator 主程序与 UIRenamer 批量图片重命名工具。
+
+应用代码位于 `src/uisep/`：`domain/` 管理 `.uisep` 工程与数据模型，`core/` 放置图像算法，`services/` 负责模型、ComfyUI 和 llama-server，`ui/` 实现 PySide6 界面，`exporting/` 输出 PSD、PNG 与 JSON，`resources/` 保存模型清单。`src/uisep_rename/` 是独立的批量图片识别重命名工具（CLI 与简易 GUI），复用 `uisep` 的 `LlamaRuntimeManager` 与 `ModelRegistry`，禁止反向依赖；`src/uisep_rename_gui/` 只提供 `python -m uisep_rename_gui` 图形界面入口，不含逻辑。测试位于 `tests/`；便携版配置和维护脚本分别位于 `packaging/`（`uisep.spec` 构建主程序，`uisep_rename.spec` 构建 UIRenamer）、`scripts/`。`runtime/llama/win-x64-cuda12/` 只保存固定版本运行时及其许可、哈希清单，不要提交模型权重。
 
 ## 图像处理流程与技术方案
 
@@ -35,6 +37,8 @@ flowchart TD
 python -m pip install -e ".[dev,psd]"   # 开发及 PSD 依赖
 python -m pip install -e ".[ocr]"       # 可选 OCR 运行库
 python -m uisep                          # 从源码启动
+python -m uisep_rename_gui               # 启动批量重命名工具 GUI
+python -m uisep_rename <目录> --dry-run   # 批量重命名工具 CLI
 python -m ruff check src tests           # 代码规范检查
 python -m pytest -q                      # 完整自动化测试
 powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1 -Clean #打包

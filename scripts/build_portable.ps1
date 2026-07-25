@@ -47,6 +47,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed: $LASTEXITCODE" }
     & (Join-Path $scriptRoot 'verify_portable.ps1') -PortableRoot (Join-Path $repoRoot 'dist\UISeparator')
     if ($LASTEXITCODE -ne 0) { throw "Portable verification failed: $LASTEXITCODE" }
+    $renameArguments = @('-m', 'PyInstaller', 'packaging\uisep_rename.spec', '--noconfirm')
+    if ($Clean) {
+        $renameArguments += '--clean'
+    }
+    & python @renameArguments
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller (UIRenamer) failed: $LASTEXITCODE" }
+    & (Join-Path $scriptRoot 'verify_portable.ps1') -PortableRoot (Join-Path $repoRoot 'dist\UIRenamer')
+    if ($LASTEXITCODE -ne 0) { throw "UIRenamer verification failed: $LASTEXITCODE" }
 }
 finally {
     Pop-Location

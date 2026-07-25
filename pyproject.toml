@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "uisep"
 version = "0.1.0"
-description = "SAM 2.1 and SAM 3.1 powered game UI decomposition desktop tool"
+description = "游戏美术资源工具集：UI 效果图拆分与批量图片识别重命名"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Proprietary" }

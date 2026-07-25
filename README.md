@@ -1,12 +1,17 @@
-# UI Separator
+# UI Separator 游戏美术资源工具集
 
-UI Separator 是一个面向游戏美术的 Windows 桌面工具。它把扁平 UI 效果图保存为可编辑的
-`.uisep` 工程，并提供图层、透明掩码、OCR 文本、SAM 2.1 全量分割、SAM 3.1 提示精修、
-Qwen 背景/元素补全、PSD 及游戏布局 JSON 导出。
+面向游戏美术的 Windows 桌面工具集，包含两个独立工具：
+
+- **UI Separator（主程序）**：把扁平 UI 效果图保存为可编辑的 `.uisep` 工程，并提供
+  图层、透明掩码、OCR 文本、SAM 2.1 全量分割、SAM 3.1 提示精修、Qwen 背景/元素补全、
+  PSD 及游戏布局 JSON 导出。
+- **UI Renamer（批量图片重命名）**：复用内置 Qwen3-VL 批量识别图片内容，把素材文件
+  重命名为英文 snake_case，支持撤销日志与冲突自动追加序号。
 
 ## 使用说明
 
-- [完整中文使用说明书](docs/USER_GUIDE.md)
+- [UI Separator 完整中文使用说明书](docs/USER_GUIDE.md)
+- [UIRenamer 批量图片重命名工具使用说明书](docs/RENAME_GUIDE.md)
 
 ## 当前能力
 
@@ -44,10 +49,12 @@ python -m pip install -e ".[ocr]"
 python -m uisep_rename <图片目录> --dry-run   # 只预览 旧名→新名 映射
 python -m uisep_rename <图片目录>             # 执行重命名并写撤销日志
 python -m uisep_rename --undo <撤销日志路径>   # 回滚整批重命名
-uisep-rename-gui                              # 或使用图形界面
+python -m uisep_rename_gui                    # 图形界面（开发运行）
 ```
 
 模型根目录默认读取主程序设置，也可用 `--model-root` 或 `--model`/`--mmproj` 覆盖。
+`python -m pip install -e .` 后还可使用 `uisep-rename` 与 `uisep-rename-gui` 命令；
+`scripts/build_portable.ps1` 会同时把该工具打包为 `dist/UIRenamer/UIRenamer.exe`。
 
 从源码运行且不复用 ComfyUI 的 GPU Python 时，可安装直接推理依赖：
 
@@ -59,8 +66,11 @@ python -m pip install -e ".[sam2]"
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/fetch_llama_runtime.ps1
-python -m PyInstaller packaging/uisep.spec --noconfirm
+powershell -ExecutionPolicy Bypass -File scripts/build_portable.ps1 -Clean
 ```
+
+`build_portable.ps1` 依次构建主程序（`packaging/uisep.spec` → `dist/UISeparator/`）和
+批量重命名工具（`packaging/uisep_rename.spec` → `dist/UIRenamer/`），并分别校验内置运行时。
 
 模型根目录默认指向 `I:\Stable diffusion\ComfyUI-aki-v3\ComfyUI\models`，可在设置中修改。
 SAM 2.1 权重由模型管理器安装到 `checkpoints/sam2.1-hiera-large/`。便携 EXE 默认只复用
