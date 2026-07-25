@@ -45,6 +45,8 @@ dev = [
 
 [project.scripts]
 uisep = "uisep.app:main"
+uisep-rename = "uisep_rename.cli:main"
+uisep-rename-gui = "uisep_rename.gui:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

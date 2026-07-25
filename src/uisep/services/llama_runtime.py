@@ -415,6 +415,26 @@ class LlamaRuntimeManager:
             raise ValueError("VLM 响应不是 JSON 对象")
         return parsed
 
+    def identify_image(
+        self,
+        image: Path,
+        prompt: str,
+        schema_name: str,
+        schema: dict[str, Any],
+        *,
+        max_tokens: int = 256,
+        timeout: float = 180.0,
+    ) -> dict[str, Any]:
+        """通用视觉识别入口，供主程序之外的独立工具（如批量重命名）复用。"""
+        return self._analyze_image_json(
+            image,
+            prompt,
+            schema_name,
+            schema,
+            max_tokens=max_tokens,
+            timeout=timeout,
+        )
+
     def analyze_image(
         self,
         image: Path,

@@ -34,6 +34,21 @@ OCR 是可选依赖：
 python -m pip install -e ".[ocr]"
 ```
 
+### 批量图片重命名工具
+
+独立的 `uisep_rename` 包复用内置 Qwen3-VL 识别图片内容，把文件批量重命名为
+英文 snake_case（如 `hero_icon_sword.png`）。重名自动追加序号，绝不覆盖已有文件；
+每次执行都会写入 `rename-log-*.json` 撤销日志。
+
+```powershell
+python -m uisep_rename <图片目录> --dry-run   # 只预览 旧名→新名 映射
+python -m uisep_rename <图片目录>             # 执行重命名并写撤销日志
+python -m uisep_rename --undo <撤销日志路径>   # 回滚整批重命名
+uisep-rename-gui                              # 或使用图形界面
+```
+
+模型根目录默认读取主程序设置，也可用 `--model-root` 或 `--model`/`--mmproj` 覆盖。
+
 从源码运行且不复用 ComfyUI 的 GPU Python 时，可安装直接推理依赖：
 
 ```powershell
