@@ -1,6 +1,8 @@
 param(
     [switch]$SkipRuntimeFetch,
-    [switch]$Clean
+    [switch]$Clean,
+    [ValidateSet('All', 'UISeparator', 'UIRenamer')]
+    [string]$Tool = 'All'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,22 +41,26 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed: $LASTEXITCODE" }
     python -m pytest
     if ($LASTEXITCODE -ne 0) { throw "Test suite failed: $LASTEXITCODE" }
-    $arguments = @('-m', 'PyInstaller', 'packaging\uisep.spec', '--noconfirm')
-    if ($Clean) {
-        $arguments += '--clean'
+    if ($Tool -in ('All', 'UISeparator')) {
+        $arguments = @('-m', 'PyInstaller', 'packaging\uisep.spec', '--noconfirm')
+        if ($Clean) {
+            $arguments += '--clean'
+        }
+        & python @arguments
+        if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed: $LASTEXITCODE" }
+        & (Join-Path $scriptRoot 'verify_portable.ps1') -PortableRoot (Join-Path $repoRoot 'dist\UISeparator')
+        if ($LASTEXITCODE -ne 0) { throw "Portable verification failed: $LASTEXITCODE" }
     }
-    & python @arguments
-    if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed: $LASTEXITCODE" }
-    & (Join-Path $scriptRoot 'verify_portable.ps1') -PortableRoot (Join-Path $repoRoot 'dist\UISeparator')
-    if ($LASTEXITCODE -ne 0) { throw "Portable verification failed: $LASTEXITCODE" }
-    $renameArguments = @('-m', 'PyInstaller', 'packaging\uisep_rename.spec', '--noconfirm')
-    if ($Clean) {
-        $renameArguments += '--clean'
+    if ($Tool -in ('All', 'UIRenamer')) {
+        $renameArguments = @('-m', 'PyInstaller', 'packaging\uisep_rename.spec', '--noconfirm')
+        if ($Clean) {
+            $renameArguments += '--clean'
+        }
+        & python @renameArguments
+        if ($LASTEXITCODE -ne 0) { throw "PyInstaller (UIRenamer) failed: $LASTEXITCODE" }
+        & (Join-Path $scriptRoot 'verify_portable.ps1') -PortableRoot (Join-Path $repoRoot 'dist\UIRenamer')
+        if ($LASTEXITCODE -ne 0) { throw "UIRenamer verification failed: $LASTEXITCODE" }
     }
-    & python @renameArguments
-    if ($LASTEXITCODE -ne 0) { throw "PyInstaller (UIRenamer) failed: $LASTEXITCODE" }
-    & (Join-Path $scriptRoot 'verify_portable.ps1') -PortableRoot (Join-Path $repoRoot 'dist\UIRenamer')
-    if ($LASTEXITCODE -ne 0) { throw "UIRenamer verification failed: $LASTEXITCODE" }
 }
 finally {
     Pop-Location

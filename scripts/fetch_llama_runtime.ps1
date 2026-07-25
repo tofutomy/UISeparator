@@ -17,6 +17,24 @@ if (-not (Test-Path -LiteralPath $manifestPath)) {
 }
 
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+
+function Get-Sha256Hex {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $sha256 = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            return ([BitConverter]::ToString($sha256.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
+        }
+        finally {
+            $sha256.Dispose()
+        }
+    }
+    finally {
+        $stream.Dispose()
+    }
+}
+
 $required = @($manifest.requiredFiles | ForEach-Object { Join-Path $runtimeRoot $_ })
 if (-not $Force -and ($required | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0) {
     Write-Host "llama.cpp runtime is already present. Use -Force to refresh it."
@@ -32,7 +50,7 @@ try {
         $archivePath = Join-Path $downloadRoot $archive.name
         $validCached = $false
         if (Test-Path -LiteralPath $archivePath) {
-            $cachedHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $cachedHash = Get-Sha256Hex -Path $archivePath
             $validCached = $cachedHash -eq $archive.sha256.ToLowerInvariant()
         }
         if (-not $validCached) {
@@ -42,7 +60,7 @@ try {
                 throw "Download failed for $($archive.name) with curl exit code $LASTEXITCODE"
             }
         }
-        $actual = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $actual = Get-Sha256Hex -Path $archivePath
         if ($actual -ne $archive.sha256.ToLowerInvariant()) {
             Write-Host "Cached archive hash mismatch; retrying a fresh download..."
             Remove-Item -LiteralPath $archivePath -Force
@@ -50,7 +68,7 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "Fresh download failed for $($archive.name) with curl exit code $LASTEXITCODE"
             }
-            $actual = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $actual = Get-Sha256Hex -Path $archivePath
             if ($actual -ne $archive.sha256.ToLowerInvariant()) {
                 throw "SHA256 mismatch for $($archive.name): $actual"
             }
@@ -70,7 +88,7 @@ try {
         [pscustomobject]@{
             name = $_.Name
             size = $_.Length
-            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            sha256 = Get-Sha256Hex -Path $_.FullName
         }
     }
     [pscustomobject]@{

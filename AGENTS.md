@@ -43,6 +43,7 @@ python -m ruff check src tests           # 代码规范检查
 python -m pytest -q                      # 完整自动化测试
 powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1 -Clean #打包
 .\scripts\build_portable.ps1 -SkipRuntimeFetch -Clean
+.\scripts\build_portable.ps1 -Tool UIRenamer -Clean   # 只构建批量重命名工具（也可用 UISeparator）
 ```
 
 首次打包前运行 `scripts/fetch_llama_runtime.ps1` 获取并校验固定版本 llama.cpp。

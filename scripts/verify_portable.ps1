@@ -4,6 +4,24 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Get-Sha256Hex {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $sha256 = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            return ([BitConverter]::ToString($sha256.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
+        }
+        finally {
+            $sha256.Dispose()
+        }
+    }
+    finally {
+        $stream.Dispose()
+    }
+}
+
 $portable = [System.IO.Path]::GetFullPath($PortableRoot)
 $runtime = Join-Path $portable '_internal\runtime\llama\win-x64-cuda12'
 if (-not (Test-Path -LiteralPath $runtime)) {
@@ -20,7 +38,7 @@ foreach ($item in $files.files) {
     if (-not (Test-Path -LiteralPath $path)) {
         throw "Missing bundled file: $($item.name)"
     }
-    $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actual = Get-Sha256Hex -Path $path
     if ($actual -ne $item.sha256.ToLowerInvariant()) {
         throw "Bundled file hash mismatch: $($item.name)"
     }

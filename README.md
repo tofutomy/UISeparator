@@ -71,6 +71,12 @@ powershell -ExecutionPolicy Bypass -File scripts/build_portable.ps1 -Clean
 
 `build_portable.ps1` 依次构建主程序（`packaging/uisep.spec` → `dist/UISeparator/`）和
 批量重命名工具（`packaging/uisep_rename.spec` → `dist/UIRenamer/`），并分别校验内置运行时。
+只需构建其中一个工具时加 `-Tool` 参数：
+
+```powershell
+.\scripts\build_portable.ps1 -Tool UISeparator -Clean   # 只构建主程序
+.\scripts\build_portable.ps1 -Tool UIRenamer -Clean     # 只构建批量重命名工具
+```
 
 模型根目录默认指向 `I:\Stable diffusion\ComfyUI-aki-v3\ComfyUI\models`，可在设置中修改。
 SAM 2.1 权重由模型管理器安装到 `checkpoints/sam2.1-hiera-large/`。便携 EXE 默认只复用
